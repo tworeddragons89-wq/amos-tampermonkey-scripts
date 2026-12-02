@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.9.0
+// @version      1.9.1
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -1116,8 +1116,10 @@
         const keep = Math.max(items.length, items.length - unplaced.length + Math.max(need, 0), unplaced.length);
         if (keep > cols.length) { report.left(`${label} pool row ${poolRow}: ${keep} cells needed but only ${cols.length} columns - DO NOT FILL left as is.`); return; }
         const minOf = (t) => { const ls = cellLeadStart(t); return ls && ls.min !== null ? ls.min : 9999; };
-        const retail = items.filter((it) => !isInsurance(it.t)).sort((a, b) => minOf(a.t) - minOf(b.t));
-        const ins = items.filter((it) => isInsurance(it.t)).sort((a, b) => minOf(a.t) - minOf(b.t));
+        // same start time: keep the order the cells already have, so repeated runs never shuffle them back and forth
+        const pos = (it) => cols.indexOf(it.c);
+        const retail = items.filter((it) => !isInsurance(it.t)).sort((a, b) => minOf(a.t) - minOf(b.t) || pos(a) - pos(b));
+        const ins = items.filter((it) => isInsurance(it.t)).sort((a, b) => minOf(a.t) - minOf(b.t) || pos(b) - pos(a));
         // Layout, left to right: retail leads | open cells | DO NOT FILL | insurance leads (far right)
         const layout = new Array(cols.length).fill(null);
         retail.forEach((it, k) => { layout[k] = it; });
