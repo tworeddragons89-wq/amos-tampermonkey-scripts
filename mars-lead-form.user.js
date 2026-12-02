@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.9.5
+// @version      1.9.6
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -1079,7 +1079,7 @@
       const end = new Date(start.getTime() + (f.cts || start.getHours() === 6 ? 60 : mins) * 60e3);   // CTS / a 6 AM call slot is 1 hour
       const tf = d => d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
       const L = Object.assign({}, f, {
-        id: 'M' + Date.now(), queuedAt: Date.now(),
+        id: 'M' + Date.now(), queuedAt: Date.now(), viaTab: onAccuLynx ? (window.__mlfTab = window.__mlfTab || Math.random().toString(36).slice(2)) : '',
         start: start.toISOString(), end: end.toISOString(),
         startMin: start.getHours() * 60 + start.getMinutes(), endMin: end.getHours() * 60 + end.getMinutes(),
         apptText: start.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }) + ' ' + tf(start) + ' - ' + tf(end),
@@ -1142,10 +1142,13 @@
       if (lock && lock.tab !== me && Date.now() - lock.t < 15000) return;
       GM_setValue('mlf_dispatch_lock', { tab: me, t: Date.now() });
       const L = q[next];
+      // a lead sent from an AccuLynx Create New Lead page is entered IN THAT SAME TAB (no extra tab); other tabs leave it alone unless that tab vanished
+      if (L.viaTab && L.viaTab !== me && Date.now() - L.queuedAt < 90000) return;
       GM_setValue('mlf_active', next); GM_setValue('mlf_hb', Date.now());
       const url = L.plan.kind === 'revive'
         ? `https://my.acculynx.com/jobs/${L.plan.jobId}${L.plan.dead ? '/settings' : ''}#mlf=${next}`
         : `https://my.acculynx.com/Lead/New#mlf=${next}`;
+      if (L.viaTab && L.viaTab === me) { location.href = url; return; }
       GM_openInTab(url, { active: false, insert: true });
       const t0 = GM_getValue('mlf_hb', 0);
       setTimeout(() => {                                                       // Chrome sometimes blocks background tabs
@@ -1570,6 +1573,9 @@
   }
   const problem = (L, p) => { L.problems = (L.problems || []).concat(p); saveL(L); };
   const go = (L, step, path) => { L.step = step; saveL(L); GM_setValue('mlf_hb', Date.now()); location.href = '/jobs/' + L.jobId + (path || ''); };
+
+  // same-tab mode: when the lead is finished (or stopped) this tab goes back to the Create New Lead page, where the form and its Recent list are
+  function backToForm() { setTimeout(() => { try { sessionStorage.removeItem('mlfWorker'); } catch (e) { /* ignore */ } location.href = 'https://my.acculynx.com/lead/new'; }, 5000); }
 
   /* ---------- NEW LEAD: Create Lead form ---------- */
   async function fillCreateLead(L) {
@@ -2074,12 +2080,14 @@
         const q = GM_getValue('mlf_queue', {}); delete q[L.id]; GM_setValue('mlf_queue', q);
         GM_deleteValue('mlf_active');
         showNote(`${L.first} ${L.last} ${what}.` + (probs.length ? ' TO DO: ' + probs.join(' · ') : ' You can close this tab.'), probs.length > 0);
+        if (L.viaTab) backToForm();
       }
     } catch (e) {
       progress(L, 'STOPPED: ' + e.message + ' - finish this lead by hand.', { bad: true });
       showNote('STOPPED: ' + e.message, true);
       const q = GM_getValue('mlf_queue', {}); delete q[L.id]; GM_setValue('mlf_queue', q);
       GM_deleteValue('mlf_active');
+      if (L.viaTab) backToForm();
     } finally { busy = false; }
   }
   run();
