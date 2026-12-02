@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.15.3
+// @version      1.15.4
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -1243,13 +1243,24 @@
       });
     }
 
-    // ---- H2a. stray "PGT & Call 1st" cells: the office keeps exactly two at the far right of each pool row; any further ones are leftovers ----
-    const strayPgt = new Set();
+    // ---- H2a. "PGT & Call 1st" belongs in the two columns just left of CANCELS. If it was moved to the rep columns, swap it back ----
+    const strayPgt = new Set(); const pgtTargets = new Set();
     block.pool.forEach((r) => {
-      const pg = ['C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z']
-        .filter((c) => /^PGT\s*&\s*Call 1st$/i.test(clean(cell(`${c}${r}`).t)) && !cell(`${c}${r}`).ln);
-      if (pg.length <= 2) return;
-      pg.slice(0, pg.length - 2).forEach((c) => { const a = `${c}${r}`; if (!CONFIG.REP_COLS.includes(c) || plan.get(a)) return; strayPgt.add(a); plan.add(a, { text: '', fill: 'reset', force: true }, 'extra "PGT & Call 1st" - the office keeps only the two at the far right of the pool row'); });
+      const isPgt = (a) => /^PGT\s*&\s*Call 1st$/i.test(clean(cell(a).t)) && !cell(a).ln;
+      let cIdx = -1;
+      for (let k = 2; k <= 31; k += 1) { if (/^CANCELS?$/i.test(clean(cell(`${colLetter(k)}${r}`).t))) { cIdx = k; break; } }
+      if (cIdx < 4) return;
+      const tg = [colLetter(cIdx - 2), colLetter(cIdx - 1)].map((c) => `${c}${r}`);
+      tg.forEach((a) => pgtTargets.add(a));
+      if (tg.some(isPgt)) return;                                   // already in place
+      const left = CONFIG.REP_COLS.map((c) => `${c}${r}`).filter(isPgt);
+      if (left.length !== 2 || tg.some((a) => plan.get(a) || (clean(cell(a).t) && cell(a).ln && false))) return;
+      left.forEach((src, i) => {
+        const t0 = cell(tg[i]);
+        strayPgt.add(src);
+        plan.add(src, { text: clean(t0.t), link: t0.ln || '', fill: t0.bg && !isWhiteBg(t0.bg) ? (PALETTE[t0.bg] || 'reset') : 'reset', tcolor: t0.ln ? SWATCH.LINKBLUE : SWATCH.BLACK, force: true }, `"PGT & Call 1st" was moved out of its place - "${clean(t0.t).slice(0, 20) || 'empty'}" goes back here`);
+        plan.add(tg[i], { text: 'PGT & Call 1st', link: '', fill: 'cyan', tcolor: SWATCH.BLACK, force: true }, '"PGT & Call 1st" goes back to the two columns left of CANCELS');
+      });
     });
 
     // ---- H2b. Lead Pool copies: every assigned (pastel green) lead in a rep slot needs a lime copy in the Lead Pool, any day ----
@@ -1262,7 +1273,7 @@
         const a = `${c}${r}`; const e = effNow(a); const id = jobIdOf(e.ln);
         if (!e.green || !id || !e.t || /paired/i.test(e.t) || inPool.has(id)) return;
         const ls = cellLeadStart(e.t); const row = block.pool[ls && ls.min !== null ? slotIndexFor(ls.min) : si];
-        const target = CONFIG.REP_COLS.map((cc) => `${cc}${row}`).find((q) => { const x0 = cell(q); return (!plan.get(q) || strayPgt.has(q)) && x0.bg !== PATRICK_BLUE && (!isFixedPool(x0) || strayPgt.has(q)) && (!clean(x0.t) || isDnf(x0) || strayPgt.has(q)); });
+        const target = CONFIG.REP_COLS.map((cc) => `${cc}${row}`).find((q) => { const x0 = cell(q); return (!plan.get(q) || strayPgt.has(q)) && !pgtTargets.has(q) && x0.bg !== PATRICK_BLUE && (!isFixedPool(x0) || strayPgt.has(q)) && (!clean(x0.t) || isDnf(x0) || strayPgt.has(q)); });
         if (!target) { report.left(`${label}: no free Lead Pool cell for the assigned lead "${e.t.slice(0, 30)}" (${a}).`); return; }
         inPool.add(id); poolAdded.add(row);
         plan.add(target, { text: e.t, link: e.ln, fill: SWATCH.LIME, tcolor: SWATCH.LINKBLUE }, `Lead Pool copy of the assigned lead in ${a} (lime = placed below)`);
@@ -1293,7 +1304,7 @@
       block.slots.forEach((slotRow, i) => {
         const poolRow = block.pool[i];
         if (past && !poolAdded.has(poolRow)) return;
-        const cols = CONFIG.REP_COLS.filter((c) => { const x0 = cell(`${c}${poolRow}`); return x0.bg !== PATRICK_BLUE && (!isFixedPool(x0) || strayPgt.has(`${c}${poolRow}`)); });
+        const cols = CONFIG.REP_COLS.filter((c) => { const x0 = cell(`${c}${poolRow}`); return x0.bg !== PATRICK_BLUE && !pgtTargets.has(`${c}${poolRow}`) && (!isFixedPool(x0) || strayPgt.has(`${c}${poolRow}`)); });
         // open slots this row needs = column B now, adjusted for slot cells this run opens or fills
         let need = past ? 0 : parseInt(clean(cell(`B${slotRow}`).t), 10);
         if (Number.isNaN(need)) return;
