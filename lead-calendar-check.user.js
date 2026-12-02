@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.8.0
+// @version      1.9.0
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -15,6 +15,8 @@
 // @grant        GM_removeValueChangeListener
 // @grant        GM_setClipboard
 // @connect      my.acculynx.com
+// @connect      script.google.com
+// @connect      script.googleusercontent.com
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==
@@ -914,7 +916,7 @@
       const late = ctx.afterTuesday;
       reps.forEach((rep) => {
         if (!rep.calN) return;
-        dayEvents.filter((e) => e.calN === rep.calN && e.type === 1 && !e.ref).forEach((ev) => {
+        dayEvents.filter((e) => e.calN === rep.calN && e.type === 1 && !e.ref && !/paired|riding|ride[\s-]?along|shadow/i.test(e.title)).forEach((ev) => {
           const touchesSlots = ev.allDay || CONFIG.SLOTS.some((s) => ev.sMin < s.last + CONFIG.LEAD_MIN && ev.eMin > s.start);
           if (!touchesSlots) return;                            // early meetings etc. never matter
           if (CONFIG.MEETING_TITLES.test(ev.title) || CONFIG.IGNORE_TITLES.test(ev.title)) {
@@ -1178,7 +1180,7 @@
       if (plan.get(addr)) continue;
       const x = cell(addr);
       if (!clean(x.t)) { target = addr; break; }
-      if (addr === primary && (isOffCell(x) || (isSat && isDnf(x)) || ctx.ownCells.has(addr))) { target = addr; replaced = x.t; break; }
+      if (addr === primary && (isOffCell(x) || (isSat && isDnf(x)))) { target = addr; replaced = x.t; break; }
     }
     if (!target) {
       report.left(`${block.label} ${rep.name}: no free cell for "${opts.text}" (${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)}, ${ev.title}).`);
@@ -1234,10 +1236,16 @@
     while (m <= range.end) { weeks.push(m); m = addDays(m, 7); }
     const fetchStart = mondayOf(range.start), fetchEnd = addDays(mondayOf(weeks[weeks.length - 1]), 7);
     log('Reading AccuLynx appointments...');
-    const wanted = calendars.filter((c) => { const n = normName(c.name); return CONFIG.REPS.some((r) => r.cal && n.includes(normName(r.cal).split(' ')[0]) && n.includes(normName(r.cal).split(' ').slice(-1)[0])) || CONFIG.OFFICE_CALENDARS.some((o) => n.includes(normName(o))); });
-    log(`Reading ${wanted.length} of ${calendars.length} calendars (reps + office).`);
-    const raw = await fetchAppointments((wanted.length >= 5 ? wanted : calendars).map((c) => c.id), fetchStart, fetchEnd, log);
-    const events = normalizeEvents(raw, calendars);
+    const cacheKey = `${isoDate(fetchStart)}|${isoDate(fetchEnd)}|${calendars.length}`;
+    const cached = GM_getValue('lcc_evcache', null);
+    let events;
+    if (cached && cached.key === cacheKey && Date.now() - cached.ts < 10 * 60000) {
+      events = cached.events; log(`Using AccuLynx appointments read ${Math.round((Date.now() - cached.ts) / 60000)} min ago (they are kept for 10 min).`);
+    } else {
+      const raw = await fetchAppointments(calendars.map((c) => c.id), fetchStart, fetchEnd, log);
+      events = normalizeEvents(raw, calendars);
+      try { GM_setValue('lcc_evcache', { key: cacheKey, ts: Date.now(), events }); } catch (e) { /* too big to keep - fine */ }
+    }
     log(`Paired appointments (Attendees) added to ${events.filter((e) => e.attendeeOf).length} extra rep calendar slot(s).`);
     log(`AccuLynx events: ${events.length}.`);
     const byRef = {}; events.forEach((e) => { if (e.ref) (byRef[e.ref] = byRef[e.ref] || []).push(e); });
@@ -1270,7 +1278,9 @@
       const ownCells = new Set(GM_getValue(ownKey, []));
       const tuesdayBefore = addDays(weekMonday, -6); tuesdayBefore.setHours(23, 59, 59, 999);
       const ctx = { cells, events, reps, byRef: byRefFull, plan: makePlan(cells), report, placedRefs: new Set(), flagsSeen: new Set(), ownCells, afterTuesday: new Date() > tuesdayBefore, fillPast: opts.fillPast };
-      blocks.forEach((b) => { if (b.iso >= isoDate(range.start) && b.iso <= isoDate(range.end)) analyzeBlock(ctx, b); });
+      const firstDay = opts.includePast ? isoDate(range.start) : [isoDate(range.start), todayIso()].sort()[1];
+      if (!opts.includePast && firstDay > isoDate(range.start)) log(`Skipping days before ${firstDay} (already worked). Tick "Include past days" to check them too.`);
+      blocks.forEach((b) => { if (b.iso >= firstDay && b.iso <= isoDate(range.end)) analyzeBlock(ctx, b); });
 
       const planned = ctx.plan.list();
       log(`${planned.length} cell change(s) planned on ${tabName}.`);
@@ -1278,6 +1288,28 @@
       if (opts.preview) { allChanges.push(...planned.map((p) => ({ tab: tabName, addr: p.addr, desc: describe(p), reasons: p.reasons, preview: true }))); continue; }
 
       // ---- apply ----
+      const writer = GM_getValue('lcc_writer', null);
+      if (writer && writer.url) {
+        ui.progress(`Fast writer: sending ${planned.length} change(s) to Google...`);
+        const recs = planned.map((p) => {
+          const before = cells[p.addr] || { raw: '', t: '', bg: '', fg: '', ln: '' };
+          const newBg = p.fill ? (p.fill === 'reset' ? '' : hexOfSwatch(p.fill)) : before.bg;
+          const linked = p.text !== undefined ? !!p.link : !!before.ln;
+          const fg = p.tcolor ? swatchHex(p.tcolor) : ((p.text !== undefined || p.fill) ? swatchHex(textColorFor(newBg, linked)) : undefined);
+          const ch = { a: p.addr };
+          if (p.text !== undefined) ch.v = p.link ? `=HYPERLINK("${p.link.replace(/"/g, '')}","${p.text.replace(/"/g, "'")}")` : p.text;
+          if (p.fill) ch.bg = p.fill === 'reset' ? null : hexOfSwatch(p.fill);
+          if (fg !== undefined) ch.fg = fg;
+          const done = []; if ('v' in ch) done.push('text'); if ('bg' in ch) done.push('fill'); if ('fg' in ch) done.push('text color');
+          return { ch, rec: { tab: tabName, gid, addr: p.addr, before: { t: before.raw, bg: before.bg, fg: before.fg, ln: before.ln }, desc: describe(p), reasons: p.reasons, done } };
+        });
+        const res = await fastWrite(writer, tabName, recs.map((r) => r.ch), true);
+        if (!res.ok) throw new Error(`Fast writer failed: ${res.error || 'no answer'}. Nothing was written. Fix it in "Fast writer" or clear it to use the slow (clicking) way.`);
+        recs.forEach((r) => { allChanges.push(r.rec); ownCells.add(r.rec.addr); });
+        GM_setValue(`lcc_lastrun:${SSID}`, { ts: Date.now(), changes: allChanges.filter((c) => !c.preview && !c.error) });
+        GM_setValue(ownKey, Array.from(ownCells));
+        log(`Fast writer wrote ${res.written} cell(s) in ${res.ms} ms.`);
+      } else {
       ui.setBusy(true, 'Writing to the sheet - please do not click or type until this finishes.');
       if (!opts.preview) { ui.progress('Formatting the whole tab: Arial 9, wrap, center, middle'); await applyBaseFormat(`A1:AD${CONFIG.MAX_ROW}`, log); }
       let n = 0;
@@ -1311,6 +1343,7 @@
       }
       GM_setValue(ownKey, Array.from(ownCells));
       ui.setBusy(false);
+      }
 
       // ---- verify ----
       if (planned.length) {
@@ -1328,6 +1361,25 @@
     GM_setValue(`lcc_lastrun:${SSID}`, { ts: Date.now(), changes: allChanges.filter((c) => !c.preview && !c.error) });
     return { range, changes: allChanges, left: report.leftList };
   }
+  function swatchHex(name) {
+    if (!name || name === 'reset') return null;
+    if (name === 'black') return '#000000';
+    if (name === 'white') return '#ffffff';
+    return hexOfSwatch(name) || null;
+  }
+  // Sends all changes to the Lead Table's "Lead check writer" Apps Script in one request.
+  function fastWrite(writer, tab, changes, formatTab) {
+    return new Promise((resolve) => {
+      GM_xmlhttpRequest({
+        method: 'POST', url: writer.url, timeout: 120000,
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        data: JSON.stringify({ key: writer.key, ssid: SSID, tab, format: !!formatTab, changes }),
+        onload: (r) => { try { resolve(JSON.parse(r.responseText)); } catch (e) { resolve({ ok: false, error: `bad answer (${r.status})` }); } },
+        onerror: () => resolve({ ok: false, error: 'could not reach the writer' }),
+        ontimeout: () => resolve({ ok: false, error: 'the writer took too long' })
+      });
+    });
+  }
   function hexOfSwatch(name) { const e = Object.entries(PALETTE).find(([, n]) => n === name); return e ? e[0] : ''; }
   function describe(p) {
     const parts = [];
@@ -1339,6 +1391,25 @@
   async function undoLastRun(ui) {
     const last = GM_getValue(`lcc_lastrun:${SSID}`, null);
     if (!last || !last.changes.length) { ui.log('Nothing to undo.'); return; }
+    const writer = GM_getValue('lcc_writer', null);
+    if (writer && writer.url) {
+      const byTab = {};
+      last.changes.forEach((c) => {
+        const b = c.before; const ch = { a: c.addr };
+        if (c.done.includes('text')) ch.v = b.ln ? `=HYPERLINK("${b.ln.replace(/"/g, '')}","${clean(b.t).replace(/"/g, "'")}")` : b.t.replace(/\s+$/, '');
+        if (c.done.includes('fill')) ch.bg = isWhiteBg(b.bg) ? null : b.bg;
+        if (c.done.includes('text color')) ch.fg = b.fg || null;
+        (byTab[c.tab] = byTab[c.tab] || []).unshift(ch);
+      });
+      for (const [tab, chs] of Object.entries(byTab)) {
+        const res = await fastWrite(writer, tab, chs, false);
+        ui.log(res.ok ? `Undo: put back ${res.written} cell(s) on ${tab}.` : `Undo failed on ${tab}: ${res.error}`);
+        if (!res.ok) return;
+      }
+      GM_setValue(`lcc_lastrun:${SSID}`, { ts: Date.now(), changes: [] });
+      ui.log('Undo finished.');
+      return;
+    }
     ui.setBusy(true, 'Undoing the last run - please do not click or type.');
     const changes = last.changes.slice().reverse();
     let n = 0;
@@ -1390,12 +1461,15 @@
     lPrev.appendChild(el('input', '', null, { type: 'checkbox', 'data-f': 'preview' })); lPrev.appendChild(document.createTextNode(' Preview only'));
     const lPast = el('label', '', null, { title: 'Also write paired / SELF GEN into empty manager and Colin cells on days that already passed' });
     lPast.appendChild(el('input', '', null, { type: 'checkbox', 'data-f': 'fillPast', checked: true })); lPast.appendChild(document.createTextNode(" Fill past days' paired/SELF GEN"));
-    opts.appendChild(lDates); opts.appendChild(lPrev); opts.appendChild(lPast);
+    const lInc = el('label', '', null, { title: 'Also check days that are already over' });
+    lInc.appendChild(el('input', '', null, { type: 'checkbox', 'data-f': 'includePast' })); lInc.appendChild(document.createTextNode(' Include past days'));
+    opts.appendChild(lDates); opts.appendChild(lPrev); opts.appendChild(lPast); opts.appendChild(lInc);
     const bar = el('div', 'padding:8px 12px;display:flex;gap:8px;border-bottom:1px solid #eee');
     bar.appendChild(el('button', 'background:#1a73e8;color:#fff;border:0;border-radius:4px;padding:7px 14px;font-weight:bold;cursor:pointer', 'RUN', { 'data-act': 'run' }));
     bar.appendChild(el('button', 'background:#000;color:#fff;border:0;border-radius:4px;padding:7px 12px;font-weight:bold;cursor:pointer', 'STOP', { 'data-act': 'stop' }));
     bar.appendChild(el('button', 'border:1px solid #bbb;background:#fff;border-radius:4px;padding:7px 12px;cursor:pointer', 'Undo last run', { 'data-act': 'undo' }));
     bar.appendChild(el('button', 'border:1px solid #bbb;background:#fff;border-radius:4px;padding:7px 12px;cursor:pointer', 'Copy report', { 'data-act': 'copy' }));
+    bar.appendChild(el('button', 'border:1px solid #1a73e8;color:#1a73e8;background:#fff;border-radius:4px;padding:7px 12px;cursor:pointer', 'Fast writer', { 'data-act': 'writer', title: 'Set up the one-click Google writer (see the setup guide)' }));
     bar.appendChild(el('span', 'flex:1;align-self:center;color:#555', '', { 'data-f': 'status' }));
     const logPre = el('pre', 'margin:0;padding:10px 12px;overflow:auto;flex:1;white-space:pre-wrap;font:12px/1.4 Consolas,monospace;background:#fafafa;border-radius:0 0 8px 8px;min-height:120px;max-height:55vh', '', { 'data-f': 'log' });
     panel.appendChild(head); panel.appendChild(opts); panel.appendChild(bar); panel.appendChild(logPre);
@@ -1426,6 +1500,7 @@
     };
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
+    ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
@@ -1433,6 +1508,18 @@
       const act = ev.target.getAttribute('data-act'); if (!act) return;
       if (act === 'close') { panel.style.display = 'none'; return; }
       if (act === 'copy') { GM_setClipboard(reportText || logEl.textContent); statusEl.textContent = 'Copied.'; setTimeout(() => { statusEl.textContent = ''; }, 1500); return; }
+      if (act === 'writer') {
+        const cur = GM_getValue('lcc_writer', null) || {};
+        const url = prompt('Paste the Lead check writer web app link (ends with /exec). Leave empty to turn the fast writer off.', cur.url || '');
+        if (url === null) return;
+        if (!clean(url)) { GM_setValue('lcc_writer', null); ui.log('Fast writer turned off - the script will click the sheet instead.'); return; }
+        const key = prompt('Paste the secret word you put in the writer script (WRITER_KEY).', cur.key || '');
+        if (key === null) return;
+        GM_setValue('lcc_writer', { url: clean(url), key: clean(key) });
+        const t = await fastWrite({ url: clean(url), key: clean(key) }, '', [], false);
+        ui.log(t.ok ? 'Fast writer is connected.' : `Fast writer saved, but the test failed: ${t.error}`);
+        return;
+      }
       if (act === 'stop') { if (running) { stopRequested = true; statusEl.textContent = 'Stopping after the current cell...'; } return; }
       if (running) return;
       running = true; stopRequested = false;
@@ -1440,7 +1527,7 @@
         if (act === 'undo') { if (confirm('Put back every cell changed by the last run?')) await undoLastRun(ui); }
         if (act === 'run') {
           logEl.textContent = ''; reportText = '';
-          const opts = { dates: q('dates').value, preview: q('preview').checked, fillPast: q('fillPast').checked };
+          const opts = { dates: q('dates').value, preview: q('preview').checked, fillPast: q('fillPast').checked, includePast: q('includePast').checked };
           const res = await runCheck(opts, ui);
           reportText = formatReport(res, opts);
           ui.log('\n================ REPORT ================\n' + reportText);
