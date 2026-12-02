@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.15.0
+// @version      1.15.1
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -1041,10 +1041,14 @@
           const leadStart = slot.start, leadEnd = slot.last + CONFIG.LEAD_MIN + CONFIG.DRIVE_MIN;
           // company-wide meetings (e.g. "NO LEADS! Sales Meeting" on an office calendar) back everyone
           const company = dayEvents.filter((e) => e.type === 1 && isOfficeCal(e.cal) && /meeting|mtg|no leads/i.test(e.title));
-          const backed = [...offEvents, ...company].some((ev) => ev.allDay || (ev.sMin <= leadEnd && ev.eMin > leadStart));
+          // a SCHED OFF this script wrote itself needs a REAL off / sick / meeting note behind it (not customer names, ride-alongs or pairings)
+          const realNote = (ev) => !/paired|pair w|riding|ride[\s-]?along|shadow/i.test(ev.title) && (/\bsick\b/i.test(ev.title) || CONFIG.MEETING_TITLES.test(ev.title) || CONFIG.IGNORE_TITLES.test(ev.title) || CONFIG.OFF_TITLES.test(ev.title) || ev.allDay);
+          const own = ctx.ownCells && ctx.ownCells.has(addr);
+          const backed = [...(own ? offEvents.filter(realNote) : offEvents), ...company].some((ev) => ev.allDay || (ev.sMin <= leadEnd && ev.eMin > leadStart));
           if (backed) return;
+          const isPatrick = rep.cfg && /patrick murphy/i.test(rep.cfg.cal);
           if (rep.manager) plan.add(addr, { text: 'paired', fill: 'reset', tcolor: SWATCH.BLACK }, `sheet said "${x.t}" but AccuLynx shows ${rep.name} open - manager slot set to paired`);
-          else plan.add(addr, { text: '', fill: 'reset' }, `sheet said "${x.t}" but AccuLynx shows ${rep.name} open - cell opened`);
+          else plan.add(addr, { text: '', fill: isPatrick ? 'blue' : 'reset' }, `sheet said "${x.t}" but AccuLynx shows ${rep.name} open - cell opened`);
         });
       });
     }
@@ -1132,6 +1136,12 @@
             const want = `${m[1]} ${place} ${tail} ${ev.legs || ''}`.replace(/\s+/g, ' ').trim();
             if (want !== t) plan.add(addr, { text: want, link: ln }, 'office lead wording (product / 1L-2L)');
             return;
+          }
+          // (c0) a SCHED OFF this script wrote that is really a meeting (1:1, approvals ...) -> the meeting wording
+          if (/^SCHED OFF$/i.test(t) && ctx.ownCells && ctx.ownCells.has(addr) && !p0) {
+            const si = slotRows.indexOf(rr); const sl = CONFIG.SLOTS[si];
+            const mtg = repEvents.find((e) => e.type === 1 && !e.ref && !e.allDay && CONFIG.MEETING_TITLES.test(e.title) && !/paired|riding|ride[\s-]?along|shadow/i.test(e.title) && e.sMin <= sl.start + 30 && e.eMin >= sl.start + 60);
+            if (mtg) { plan.add(addr, { text: `${fmtTask(mtg.sMin)}-${fmtTask(mtg.eMin)} ${meetingWords(mtg.title)}`, fill: SWATCH.RED1, tcolor: SWATCH.WHITE, force: true }, `was SCHED OFF but AccuLynx says "${mtg.title}" - meeting wording`); return; }
           }
           // (c) off / sick / meeting cells written from an AccuLynx title
           const ev = repEvents.find((e) => e.type === 1 && !e.ref && !/paired|riding|ride[\s-]?along|shadow/i.test(e.title) && (/\bsick\b/i.test(e.title) || CONFIG.MEETING_TITLES.test(e.title) || CONFIG.OFF_TITLES.test(e.title)) && (t === e.title || t.endsWith(' ' + e.title) || t === `${fmtTask(e.sMin)}-${fmtTask(e.eMin)} ${e.title}`.slice(0, 60)));
@@ -1224,8 +1234,16 @@
       });
     }
 
+    // ---- H2a. stray "PGT & Call 1st" cells in the rep columns of the Lead Pool (the real ones sit at the far right) ----
+    const strayPgt = new Set();
+    block.pool.forEach((r) => {
+      const farRight = ['X', 'Y'].some((c) => /^PGT\b/i.test(clean(cell(`${c}${r}`).t)));
+      if (!farRight) return;
+      CONFIG.REP_COLS.forEach((c) => { const a = `${c}${r}`; const x = cell(a); if (/^PGT\s*&\s*Call 1st$/i.test(clean(x.t)) && !x.ln && !plan.get(a)) { strayPgt.add(a); plan.add(a, { text: '', fill: 'reset', force: true }, 'stray "PGT & Call 1st" in the rep columns - the real ones are at the far right'); } });
+    });
+
     // ---- H2b. Lead Pool copies: every assigned (pastel green) lead in a rep slot needs a lime copy in the Lead Pool, any day ----
-    const poolAdded = new Set();
+    const poolAdded = new Set(); strayPgt.forEach((a) => poolAdded.add(block.pool.find((r) => a.endsWith(String(r)) && /^[A-Z]+$/.test(a.slice(0, a.length - String(r).length))) ));
     {
       const effNow = (a) => { const x = cell(a); const p0 = plan.get(a); return { t: p0 && p0.text !== undefined ? clean(p0.text) : clean(x.t), ln: p0 && p0.text !== undefined ? (p0.link || '') : x.ln, green: p0 && p0.fill ? p0.fill === SWATCH.GREEN : x.bg === COLORS.GREEN }; };
       const inPool = new Set();
@@ -1234,7 +1252,7 @@
         const a = `${c}${r}`; const e = effNow(a); const id = jobIdOf(e.ln);
         if (!e.green || !id || !e.t || /paired/i.test(e.t) || inPool.has(id)) return;
         const ls = cellLeadStart(e.t); const row = block.pool[ls && ls.min !== null ? slotIndexFor(ls.min) : si];
-        const target = CONFIG.REP_COLS.map((cc) => `${cc}${row}`).find((q) => { const x0 = cell(q); return !plan.get(q) && x0.bg !== PATRICK_BLUE && !isFixedPool(x0) && (!clean(x0.t) || isDnf(x0)); });
+        const target = CONFIG.REP_COLS.map((cc) => `${cc}${row}`).find((q) => { const x0 = cell(q); return (!plan.get(q) || strayPgt.has(q)) && x0.bg !== PATRICK_BLUE && (!isFixedPool(x0) || strayPgt.has(q)) && (!clean(x0.t) || isDnf(x0) || strayPgt.has(q)); });
         if (!target) { report.left(`${label}: no free Lead Pool cell for the assigned lead "${e.t.slice(0, 30)}" (${a}).`); return; }
         inPool.add(id); poolAdded.add(row);
         plan.add(target, { text: e.t, link: e.ln, fill: SWATCH.LIME, tcolor: SWATCH.LINKBLUE }, `Lead Pool copy of the assigned lead in ${a} (lime = placed below)`);
@@ -1265,7 +1283,7 @@
       block.slots.forEach((slotRow, i) => {
         const poolRow = block.pool[i];
         if (past && !poolAdded.has(poolRow)) return;
-        const cols = CONFIG.REP_COLS.filter((c) => { const x0 = cell(`${c}${poolRow}`); return x0.bg !== PATRICK_BLUE && !isFixedPool(x0); });
+        const cols = CONFIG.REP_COLS.filter((c) => { const x0 = cell(`${c}${poolRow}`); return x0.bg !== PATRICK_BLUE && (!isFixedPool(x0) || strayPgt.has(`${c}${poolRow}`)); });
         // open slots this row needs = column B now, adjusted for slot cells this run opens or fills
         let need = past ? 0 : parseInt(clean(cell(`B${slotRow}`).t), 10);
         if (Number.isNaN(need)) return;
