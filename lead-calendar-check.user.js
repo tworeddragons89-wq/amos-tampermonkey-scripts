@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.14.1
+// @version      1.15.0
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -1224,8 +1224,25 @@
       });
     }
 
+    // ---- H2b. Lead Pool copies: every assigned (pastel green) lead in a rep slot needs a lime copy in the Lead Pool, any day ----
+    const poolAdded = new Set();
+    {
+      const effNow = (a) => { const x = cell(a); const p0 = plan.get(a); return { t: p0 && p0.text !== undefined ? clean(p0.text) : clean(x.t), ln: p0 && p0.text !== undefined ? (p0.link || '') : x.ln, green: p0 && p0.fill ? p0.fill === SWATCH.GREEN : x.bg === COLORS.GREEN }; };
+      const inPool = new Set();
+      block.pool.forEach((r) => CONFIG.REP_COLS.forEach((c) => { const id = jobIdOf(effNow(`${c}${r}`).ln); if (id) inPool.add(id); }));
+      slotRows.forEach((r, si) => CONFIG.REP_COLS.forEach((c) => {
+        const a = `${c}${r}`; const e = effNow(a); const id = jobIdOf(e.ln);
+        if (!e.green || !id || !e.t || /paired/i.test(e.t) || inPool.has(id)) return;
+        const ls = cellLeadStart(e.t); const row = block.pool[ls && ls.min !== null ? slotIndexFor(ls.min) : si];
+        const target = CONFIG.REP_COLS.map((cc) => `${cc}${row}`).find((q) => { const x0 = cell(q); return !plan.get(q) && x0.bg !== PATRICK_BLUE && !isFixedPool(x0) && (!clean(x0.t) || isDnf(x0)); });
+        if (!target) { report.left(`${label}: no free Lead Pool cell for the assigned lead "${e.t.slice(0, 30)}" (${a}).`); return; }
+        inPool.add(id); poolAdded.add(row);
+        plan.add(target, { text: e.t, link: e.ln, fill: SWATCH.LIME, tcolor: SWATCH.LINKBLUE }, `Lead Pool copy of the assigned lead in ${a} (lime = placed below)`);
+      }));
+    }
+
     // ---- H3. Lead Pool layout: DO NOT FILL count + retail left-to-right / insurance right-to-left (today and future) ----
-    if (!past) {
+    if (!past || poolAdded.size) {
       const effective = (a) => {
         const x = cell(a); const p0 = plan.get(a);
         const t = p0 && p0.text !== undefined ? clean(p0.text) : clean(x.t);
@@ -1247,9 +1264,10 @@
       };
       block.slots.forEach((slotRow, i) => {
         const poolRow = block.pool[i];
+        if (past && !poolAdded.has(poolRow)) return;
         const cols = CONFIG.REP_COLS.filter((c) => { const x0 = cell(`${c}${poolRow}`); return x0.bg !== PATRICK_BLUE && !isFixedPool(x0); });
         // open slots this row needs = column B now, adjusted for slot cells this run opens or fills
-        let need = parseInt(clean(cell(`B${slotRow}`).t), 10);
+        let need = past ? 0 : parseInt(clean(cell(`B${slotRow}`).t), 10);
         if (Number.isNaN(need)) return;
         CONFIG.REP_COLS.forEach((c) => {
           const a = `${c}${slotRow}`; const p0 = plan.get(a); if (!p0 || p0.text === undefined) return;
