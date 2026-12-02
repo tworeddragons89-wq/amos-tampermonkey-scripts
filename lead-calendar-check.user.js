@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.11.0
+// @version      1.12.0
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -173,7 +173,7 @@
   }
   function cellLeadStart(text) {
     const t = clean(text);
-    let m = t.match(/^(\d{3,4})>\s*(\d{3,4})\b/); // "200> 1230 ..." -> use the new time
+    let m = t.match(/^(\d{3,4})\s*>\s*(\d{3,4})\b/); // "200> 1230 ..." -> use the new time
     if (m) return { tok: m[2], min: leadTokenToMin(m[2]), moved: true };
     m = t.match(/^(\d{3,4})(?=\s)/);
     if (m) return { tok: m[1], min: leadTokenToMin(m[1]), moved: false };
@@ -389,7 +389,9 @@
     const add = (re, w) => { if (re.test(src) && !out.includes(w)) out.push(w); };
     add(/roof/, 'roof'); add(/\bsid(ing)?\b|hardie|vinyl/, 'siding'); add(/gutter/, 'gutters'); add(/window/, 'windows');
     add(/door/, 'door'); add(/soffit|fascia|s\/f/, 's/f'); add(/insulat/, 'insulation'); add(/skylight/, 'skylights'); add(/chimney/, 'chimney');
-    return out.join('/');
+    if (out.length <= 1) return out[0] || '';
+    const short = { siding: 'sid', windows: 'win', gutters: 'gut', 's/f': 'sf', skylights: 'sky', insulation: 'insul' };
+    return out.map((w) => short[w] || w).join(', ');
   }
   function leadKind(details) {
     const txt = String(details || '');
@@ -783,6 +785,8 @@
   const isOfficeCal = (calName) => CONFIG.OFFICE_CALENDARS.some((o) => normName(calName).includes(normName(o)));
   const isCxlTitle = (t) => /\b(cxl|cxld|cancel|cancelled|canceled|no[\s-]?show|noshow)\b|cxl/i.test(t);
   const isOffCell = (cell) => !!cell && !cell.ln && /^(SCHED(ULED)?\s*OFF|SO|NOW\s*OFF)(\s|$)/i.test(clean(cell.t));
+  // Cells the office keeps in fixed places at the right of the Lead Pool: "PGT & Call 1st" (cyan) and "CANCELS" (yellow), plus cancelled leads parked there
+  const isFixedPool = (x) => /^(PGT\b.*|CANCELS?)$/i.test(clean(x.t)) || (x.bg === COLORS.CYAN && !x.ln);
   const isDnf = (cell) => !!cell && /^DO NOT FILL$/i.test(clean(cell.t));
   const slotIndexFor = (min) => (min < 12 * 60 ? 0 : (min < 15 * 60 + 30 ? 1 : 2));
   const placeOf = (ev) => (/indianapolis/i.test(ev.city) && ev.zip ? ev.zip : (ev.city || ev.zip || ''));
@@ -851,10 +855,10 @@
           const diff = ls && ls.min !== null ? Math.abs(ls.min - ev.sMin) : 0;
           if (diff >= 15) {
             const newTok = fmtLead(ev.sMin);
-            const rest = clean(x.t).replace(/^(\d{3,4})(>\s*\d{3,4})?/, '').trim();
-            const newText = `${ls.moved ? clean(x.t).match(/^(\d{3,4})/)[1] : ls.tok}> ${newTok} ${rest}`.trim();
+            const rest = clean(x.t).replace(/^(\d{3,4})(\s*>\s*\d{3,4})?/, '').trim();
+            const newText = `${ls.moved ? clean(x.t).match(/^(\d{3,4})/)[1] : ls.tok} > ${newTok} ${rest}`.trim();
             plan.add(addr, { text: newText, link: x.ln }, `AccuLynx time is ${fmtClock(ev.sMin)} (sheet said ${ls.tok})`);
-            (poolCopies[id] || []).forEach((p) => { const pc = cell(p); const prest = clean(pc.t).replace(/^(\d{3,4})(>\s*\d{3,4})?/, '').trim(); plan.add(p, { text: `${ls.tok}> ${newTok} ${prest}`.trim(), link: pc.ln }, `pool copy: time moved to ${fmtClock(ev.sMin)}`); });
+            (poolCopies[id] || []).forEach((p) => { const pc = cell(p); const prest = clean(pc.t).replace(/^(\d{3,4})(\s*>\s*\d{3,4})?/, '').trim(); plan.add(p, { text: `${ls.tok} > ${newTok} ${prest}`.trim(), link: pc.ln }, `pool copy: time moved to ${fmtClock(ev.sMin)}`); });
           }
           if (slotRows.includes(r) && isWhiteBg(x.bg) && poolCopies[id]) {
             plan.add(addr, { fill: SWATCH.GREEN, tcolor: SWATCH.BLACK }, 'Lead Pool lead booked on the rep calendar = assigned');
@@ -1146,7 +1150,7 @@
       // links used in the day's slot / note rows (a pool lead placed below counts once, not twice)
       const placedIds = new Set();
       allRows.forEach((r) => CONFIG.REP_COLS.forEach((c) => { const id = jobIdOf(effective(`${c}${r}`).ln); if (id) placedIds.add(id); }));
-      const PRODUCT = /(roof|roofing|sid|siding|gut|gutters?|win|windows?|doors?|soffit|sof|fascia|fas|s\/f|s,f|sf|hardie|insulation|chimney|skylights?|masonry|trim|spd|paint|porch|deck|metal|shingles?|repair|replacement|a\/r)$/i;
+      const PRODUCT = /(roof|roofing|sid|siding|gut|gutters?|win|windows?|doors?|soffit|sof|fascia|fas|s\/f|s,f|sf|hardie|insulation|insul|sky|chimney|skylights?|masonry|trim|spd|paint|porch|deck|metal|shingles?|repair|replacement|a\/r)$/i;
       const TAG = /^(\d?l|1lg|so|pc|pl|rh(\/\w+)?|cant|miss|pd|pgt|call|in|!+|\*+|[a-z]{2}|\d{1,3}%?|yo|ins|ins\.)$/i;
       const isInsurance = (t) => {
         const words = clean(t.replace(/[*!]+/g, ' ')).split(' ').slice(1);   // drop the time
@@ -1157,7 +1161,7 @@
       };
       block.slots.forEach((slotRow, i) => {
         const poolRow = block.pool[i];
-        const cols = CONFIG.REP_COLS.filter((c) => cell(`${c}${poolRow}`).bg !== PATRICK_BLUE);
+        const cols = CONFIG.REP_COLS.filter((c) => { const x0 = cell(`${c}${poolRow}`); return x0.bg !== PATRICK_BLUE && !isFixedPool(x0); });
         // open slots this row needs = column B now, adjusted for slot cells this run opens or fills
         let need = parseInt(clean(cell(`B${slotRow}`).t), 10);
         if (Number.isNaN(need)) return;
@@ -1212,7 +1216,7 @@
       const addr = `${c}${r}`; const x = cell(addr);
       if (x.raw && !x.t && !plan.get(addr)) plan.add(addr, { text: '' }, 'cell held only spaces (it threw off the column B count)');
       const t = clean(x.t);
-      if (/\bPGT\b/i.test(t)) report.left(`${label} ${addr} "${t.slice(0, 30)}": PGT tag (process violation).`);
+      if (/\bPGT\b/i.test(t) && !/^PGT\s*&\s*Call 1st$/i.test(t)) report.left(`${label} ${addr} "${t.slice(0, 30)}": PGT tag (process violation).`);
       if (/\bPD\b/.test(t)) report.left(`${label} ${addr} "${t.slice(0, 30)}": PD tag (previous demo, process violation).`);
       if (/\bcall in\b/i.test(t)) report.left(`${label} ${addr} "${t.slice(0, 30)}": call-in tag (process violation).`);
       if (/\b1LG\b/i.test(t) && !plan.get(addr)) plan.add(addr, { text: t.replace(/\b1LG\b/gi, '1L'), link: x.ln }, 'written 1LG - standard is 1L');
@@ -1221,11 +1225,15 @@
         const still = dayEvents.find((e) => e.ref.startsWith(id) && e.type === 2 && repByCal[e.calN] && !isCxlTitle(e.title));
         if (still) {
           const nr = repByCal[still.calN];
-          const rest = t.replace(/^(\d{3,4})(>\s*\d{3,4})?\s*/, '');
+          const rest = t.replace(/^(\d{3,4})(\s*>\s*\d{3,4})?\s*/, '');
           const already = (slotCellsAll[id] || []).some((a) => a !== addr && cell(a).bg !== COLORS.YELLOW);
           if (already) { /* the rebooked appointment is already on the sheet */ }
           else if (slotRows.includes(r)) {
-            const placed = placeAppointment(ctx, block, nr, still, { text: `${fmtLead(still.sMin)} ${rest}`.trim(), link: x.ln, rebook: addr });
+            const oldTok = (t.match(/^(\d{3,4})/) || [])[1];
+            let rest2 = rest; const ln0 = lastName(still.job);
+            if (!still.isIns && still.product && ln0) { const w = rest2.split(' '); if (w[w.length - 1].toLowerCase() === ln0.toLowerCase()) { w[w.length - 1] = still.product; rest2 = w.join(' '); } }
+            const newText = `${oldTok && oldTok !== fmtLead(still.sMin) ? oldTok + ' > ' : ''}${fmtLead(still.sMin)} ${rest2}`.trim();
+            const placed = placeAppointment(ctx, block, nr, still, { text: newText, link: x.ln, rebook: addr });
             if (!placed) report.left(`${label} ${addr} "${t.slice(0, 30)}": rebooked in AccuLynx to ${fmtClock(still.sMin)} on ${still.cal}${still.createdBy ? ' (by ' + still.createdBy + ')' : ''}, but that slot is taken - please place it.`);
           } else report.left(`${label} ${addr} "${t.slice(0, 30)}" is yellow on the sheet but AccuLynx still has it ${fmtClock(still.sMin)} on ${still.cal}.`);
         }
