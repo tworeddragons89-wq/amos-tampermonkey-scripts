@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.7.1
+// @version      1.8.0
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -741,7 +741,7 @@
     return reps;
   }
   const isOfficeCal = (calName) => CONFIG.OFFICE_CALENDARS.some((o) => normName(calName).includes(normName(o)));
-  const isCxlTitle = (t) => /\b(cxl|cxld|cancel|cancelled|canceled)\b/i.test(t);
+  const isCxlTitle = (t) => /\b(cxl|cxld|cancel|cancelled|canceled|no[\s-]?show|noshow)\b|cxl/i.test(t);
   const isOffCell = (cell) => !!cell && !cell.ln && /^(SCHED(ULED)?\s*OFF|SO|NOW\s*OFF)(\s|$)/i.test(clean(cell.t));
   const isDnf = (cell) => !!cell && /^DO NOT FILL$/i.test(clean(cell.t));
   const slotIndexFor = (min) => (min < 12 * 60 ? 0 : (min < 15 * 60 + 30 ? 1 : 2));
@@ -884,12 +884,13 @@
       mine.forEach((ev) => {
         if (!ev.ref || linkedRefs.has(ev.ref) || ctx.placedRefs.has(`${iso}|${ev.ref}`)) return;
         if (ev.sMin < 7 * 60 && ev.type === 2) { report.left(`${dayTag(rep)}: "${ev.job || ev.title}" is booked at ${fmtClock(ev.sMin)} - AM/PM mistake in AccuLynx?`); return; }
+        if (ev.type === 2 && isCxlTitle(ev.title)) return;   // cancelled / no-show: never added
         if (ev.type === 2) {
           const text = `${fmtLead(ev.sMin)} ${placeOf(ev)} ${lastName(ev.job)}`.replace(/\s+/g, ' ').trim();
           placeAppointment(ctx, block, rep, ev, { text, link: jobUrl(ev.ref), green: false });
         } else {
           const dur = ev.eMin - ev.sMin;
-          if (dur < 30 || CONFIG.TRIVIAL_TASKS.test(ev.title) || ev.eMin <= 9 * 60 || ev.sMin >= 19 * 60) return;
+          if (dur < 60 || isCxlTitle(ev.title) || CONFIG.TRIVIAL_TASKS.test(ev.title) || ev.eMin <= 9 * 60 || ev.sMin >= 19 * 60) return;
           if (/paired/i.test(ev.title)) return; // handled in D
           const text = `${fmtTask(ev.sMin)}-${fmtTask(ev.eMin)} ${placeOf(ev)} ${shortTaskTitle(ev)}`.replace(/\s+/g, ' ').trim();
           placeAppointment(ctx, block, rep, ev, { text, link: jobUrl(ev.ref), task: true });
@@ -1171,7 +1172,7 @@
     if (ctx.placedRefs.has(key)) return null;
     const primary = `${rep.col}${block.slots[slotIndexFor(ev.sMin)]}`;
     const isSat = block.date.getDay() === 6;
-    const candidates = [primary, ...block.slots.map((r) => `${rep.col}${r}`).filter((a) => a !== primary), `${rep.col}${block.note}`, `${rep.col}${block.flags}`];
+    const candidates = [primary];   // never moved into another time row - if it is taken, it is listed for you
     let target = null, replaced = '';
     for (const addr of candidates) {
       if (plan.get(addr)) continue;
@@ -1233,7 +1234,9 @@
     while (m <= range.end) { weeks.push(m); m = addDays(m, 7); }
     const fetchStart = mondayOf(range.start), fetchEnd = addDays(mondayOf(weeks[weeks.length - 1]), 7);
     log('Reading AccuLynx appointments...');
-    const raw = await fetchAppointments(calendars.map((c) => c.id), fetchStart, fetchEnd, log);
+    const wanted = calendars.filter((c) => { const n = normName(c.name); return CONFIG.REPS.some((r) => r.cal && n.includes(normName(r.cal).split(' ')[0]) && n.includes(normName(r.cal).split(' ').slice(-1)[0])) || CONFIG.OFFICE_CALENDARS.some((o) => n.includes(normName(o))); });
+    log(`Reading ${wanted.length} of ${calendars.length} calendars (reps + office).`);
+    const raw = await fetchAppointments((wanted.length >= 5 ? wanted : calendars).map((c) => c.id), fetchStart, fetchEnd, log);
     const events = normalizeEvents(raw, calendars);
     log(`Paired appointments (Attendees) added to ${events.filter((e) => e.attendeeOf).length} extra rep calendar slot(s).`);
     log(`AccuLynx events: ${events.length}.`);
@@ -1252,7 +1255,11 @@
       const o1 = clean((cells.O1 || {}).t);
       const o1Date = parseMD(o1.split(' ')[0] || '', monday.getFullYear());
       const weekMonday = monday;
-      if (o1Date && isoDate(o1Date) !== isoDate(monday)) log(`Note: O1 says ${o1} but the tab name says ${isoDate(monday)}; using the tab name.`);
+      if (o1Date && isoDate(o1Date) !== isoDate(monday)) {
+        const msg = `O1 says ${o1} but the tab is ${tabName}. This tab looks like a copy of another week - fix O1 (or the tab) first.`;
+        if (!opts.preview) throw new Error(msg + ' Nothing was changed.');
+        log('WARNING: ' + msg);
+      }
       let blocks = buildBlocks(cells, weekMonday);
       if (blocks.length < 7) throw new Error(`I only found ${blocks.length} day blocks on ${tabName}; the layout looks different. Nothing was changed.`);
       blocks = blocks.slice(0, 7); // the summary rows under Sunday also list the names - ignore them
@@ -1289,9 +1296,10 @@
           // text color follows the fill: white only on dark red or Patrick's blue, links blue, everything else black
           const newBg = p.fill ? (p.fill === 'reset' ? '' : hexOfSwatch(p.fill)) : before.bg;
           const linked = p.text !== undefined ? !!p.link : !!before.ln;
-          const tc = p.tcolor || ((p.text !== undefined || p.fill) ? textColorFor(newBg, linked) : null);
+          const want = textColorFor(newBg, linked);
+          const haveFg = before.fg === '#ffffff' ? SWATCH.WHITE : SWATCH.BLACK;
+          const tc = p.tcolor ? (p.tcolor === haveFg && !p.fill ? null : p.tcolor) : (p.fill && want !== haveFg ? want : null);
           if (tc) { await setColor(p.addr, 'text', tc); rec.done.push('text color'); }
-          if (p.text !== undefined && clean(p.text)) { await applyBaseFormat(p.addr, log); rec.done.push('format'); }
           ownCells.add(p.addr);
         } catch (e) {
           rec.error = e.message; log(`  !! ${p.addr}: ${e.message}`);
