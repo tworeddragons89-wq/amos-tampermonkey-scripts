@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.12.0
+// @version      1.12.1
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -371,8 +371,8 @@
   async function fetchDetails(ids, log) {
     const out = {}; if (!ids.length) return out;
     let direct = true;
-    for (let i = 0; i < ids.length && direct; i += 6) {
-      const part = ids.slice(i, i + 6);
+    for (let i = 0; i < ids.length && direct; i += 12) {
+      const part = ids.slice(i, i + 12);
       const rs = await Promise.all(part.map((id) => gmRequest({ method: 'GET', url: `https://my.acculynx.com/api/v4/appointments/${id}`, headers: { Accept: 'application/json' } }).catch(() => null)));
       rs.forEach((r, k) => { if (r && r.status === 200) { try { const d = JSON.parse(r.responseText); out[part[k]] = { by: d.CreatedBY || '', at: d.Attendees || [] }; } catch (e) { /* skip */ } } else direct = false; });
     }
@@ -1120,6 +1120,7 @@
       slotRows.forEach((r) => CONFIG.REP_COLS.forEach((c) => {
         const addr = `${c}${r}`; const x = cell(addr); const id = jobIdOf(x.ln);
         if (!id || /paired|pair w/i.test(x.t)) return;
+        if (x.bg === COLORS.YELLOW || (plan.get(addr) && plan.get(addr).fill === SWATCH.YELLOW)) return;   // cancelled / no-show copy = history
         (byJob[id] = byJob[id] || []).push({ addr, col: c, rep: reps.find((p) => p.col === c) });
       }));
       Object.entries(byJob).forEach(([id, list]) => {
@@ -1327,7 +1328,8 @@
     {
       const calById = {}; calendars.forEach((c) => { calById[String(c.id).toLowerCase()] = c; });
       const firstDay = opts.includePast ? isoDate(range.start) : [isoDate(range.start), todayIso()].sort()[1];
-      const want = events.filter((e) => e.id && !e.attendeeOf && e.type === 2 && e.date >= firstDay && e.date <= isoDate(range.end));
+      const useful = (e) => CONFIG.REPS.some((r) => r.cal && e.calN.includes(normName(r.cal).split(' ')[0]) && e.calN.includes(normName(r.cal).split(' ').slice(-1)[0])) || CONFIG.POOL_CALENDARS.some((p) => e.calN.includes(normName(p)));
+      const want = events.filter((e) => e.id && !e.attendeeOf && e.type === 2 && e.date >= firstDay && e.date <= isoDate(range.end) && useful(e));
       const det = await fetchDetails(want.map((e) => e.id), log);
       let added = 0;
       want.forEach((e) => {
