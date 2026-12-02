@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.10.0
+// @version      1.11.0
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -381,6 +381,26 @@
     try { const resp = await relay('details', ids.filter((id) => !out[id])); if (resp.ok) Object.assign(out, resp.data || {}); } catch (e) { log('Could not read appointment details (creator / attendees).'); }
     return out;
   }
+  // Retail lead -> written with its product ("1000 Columbus siding/s/f"); insurance lead -> with the last name.
+  function productOf(txt) {
+    const m = txt.match(/(?:Product Interest|Service Of Interest|Interest(?:ed)? in|Interest)\s*:?\s*([^\n]*)/i);
+    const src = (m ? m[1] : '').toLowerCase();
+    const out = [];
+    const add = (re, w) => { if (re.test(src) && !out.includes(w)) out.push(w); };
+    add(/roof/, 'roof'); add(/\bsid(ing)?\b|hardie|vinyl/, 'siding'); add(/gutter/, 'gutters'); add(/window/, 'windows');
+    add(/door/, 'door'); add(/soffit|fascia|s\/f/, 's/f'); add(/insulat/, 'insulation'); add(/skylight/, 'skylights'); add(/chimney/, 'chimney');
+    return out.join('/');
+  }
+  function leadKind(details) {
+    const txt = String(details || '');
+    const notes = txt.replace(/^[\s\S]*?(Lead Notes:|NOTES:)/i, '');
+    const isIns = /\binsurance\b|\bclaim\b|adjuster|hail|storm damage|inspection/i.test(notes);
+    return { isIns, product: isIns ? '' : productOf(notes) };
+  }
+  function leadText(ev) {
+    const tail = (!ev.isIns && ev.product) ? ev.product : lastName(ev.job);
+    return `${fmtLead(ev.sMin)} ${placeOf(ev)} ${tail}`.replace(/\s+/g, ' ').trim();
+  }
   function parseLocal(v) {
     if (!v) return null;
     if (typeof v === 'object') v = v.Local || v.local || v.DateTime || v.Value || '';
@@ -456,7 +476,8 @@
           job: clean((e.Meta && (e.Meta.jobName || e.Meta.JobName)) || e.JobName || ''),
           id: String(e.EventId || ''), ref: String(e.ReferenceId || e.JobId || ''), date: s.date, sMin: s.min,
           eMin: en && en.date === s.date ? en.min : (allDay ? 24 * 60 : s.min + 60), city, zip, allDay,
-          outcome: clean(o.Outcome && (o.Outcome.Name || o.Outcome.name) || '')
+          outcome: clean(o.Outcome && (o.Outcome.Name || o.Outcome.name) || ''),
+          ...leadKind(e.Details || e.Description || '')
         });
         // Paired appointment: the same appointment also counts on every attendee's own calendar.
         const base = out[out.length - 1];
@@ -905,7 +926,7 @@
         if (ev.sMin < 7 * 60 && ev.type === 2) { report.left(`${dayTag(rep)}: "${ev.job || ev.title}" is booked at ${fmtClock(ev.sMin)} - AM/PM mistake in AccuLynx?`); return; }
         if (ev.type === 2 && isCxlTitle(ev.title)) return;   // cancelled / no-show: never added
         if (ev.type === 2) {
-          const text = `${fmtLead(ev.sMin)} ${placeOf(ev)} ${lastName(ev.job)}`.replace(/\s+/g, ' ').trim();
+          const text = leadText(ev);
           placeAppointment(ctx, block, rep, ev, { text, link: jobUrl(ev.ref), green: false });
         } else {
           const dur = ev.eMin - ev.sMin;
@@ -1026,10 +1047,23 @@
         const target = CONFIG.REP_COLS.map((c) => `${c}${row}`).find((a) => !usedPool.has(a) && !plan.get(a) && (!clean(cell(a).t) || isDnf(cell(a))));
         if (!target) { report.left(`${label}: no free Lead Pool cell for "${fmtLead(ev.sMin)} ${placeOf(ev)} ${lastName(ev.job)}" (${ev.cal}).`); return; }
         usedPool.add(target); ctx.placedRefs.add(`${iso}|${ev.ref}`);
-        const text = `${fmtLead(ev.sMin)} ${placeOf(ev)} ${lastName(ev.job)}`.replace(/\s+/g, ' ').trim();
+        const text = leadText(ev);
         plan.add(target, { text, link: jobUrl(ev.ref), fill: SWATCH.WHITE, tcolor: SWATCH.BLACK }, `on ${ev.cal} ${fmtClock(ev.sMin)} but not in the Lead Pool${isDnf(cell(target)) ? ' (took a DO NOT FILL cell)' : ''}`);
       });
     }
+
+    // ---- E3b. Retail leads show the product, not the last name (pool and slot rows) ----
+    [...block.pool, ...slotRows].forEach((r) => CONFIG.REP_COLS.forEach((c) => {
+      const addr = `${c}${r}`; const x = cell(addr); const p0 = plan.get(addr);
+      const t = p0 && p0.text !== undefined ? clean(p0.text) : clean(x.t); const ln = p0 && p0.text !== undefined ? p0.link : x.ln;
+      const id = jobIdOf(ln); if (!id || !t) return;
+      const ev = (byRef[id] || []).find((e) => e.type === 2 && e.date === iso) || (byRef[id] || [])[0];
+      if (!ev || ev.isIns || !ev.product) return;
+      const ln0 = lastName(ev.job); if (!ln0) return;
+      const words = t.split(' '); if (words[words.length - 1].toLowerCase() !== ln0.toLowerCase()) return;
+      words[words.length - 1] = ev.product;
+      plan.add(addr, { text: words.join(' '), link: ln }, `retail lead - product (${ev.product}) instead of the last name`);
+    }));
 
     // ---- E4. Gray note row: a note with nothing behind it in AccuLynx is removed (future days only) ----
     if (!past) {
