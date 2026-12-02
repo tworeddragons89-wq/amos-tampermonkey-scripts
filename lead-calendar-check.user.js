@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.13.0
+// @version      1.14.0
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -209,7 +209,7 @@
     LIME: '#00ff00', GREEN: '#d9ead3', YELLOW: '#ffff00', RED2: '#ea9999', RED1: '#e06666', CYAN: '#00ffff',
     LINK: '#1155cc', WHITE: '#ffffff', GRAY_TEXT: '#b7b7b7'
   };
-  const SWATCH = { LIME: 'green', GREEN: 'light green 3', YELLOW: 'yellow', RED2: 'light red 2', RED1: 'light red 1', WHITE: 'white', LINK: 'black', BLACK: 'black' };
+  const SWATCH = { LINKBLUE: 'dark cornflower blue 2', LIME: 'green', GREEN: 'light green 3', YELLOW: 'yellow', RED2: 'light red 2', RED1: 'light red 1', WHITE: 'white', LINK: 'black', BLACK: 'black' };
   function normHex(c) {
     if (!c) return '';
     c = String(c).trim().toLowerCase();
@@ -681,7 +681,7 @@
   const GRAY_DNF = '#b7b7b7'; // DO NOT FILL gray text stays
   function textColorFor(bgHex, linked) {
     if (bgHex === COLORS.RED1 || bgHex === PATRICK_BLUE) return SWATCH.WHITE;
-    return SWATCH.BLACK; // links too - letters are only ever black or white
+    return linked ? SWATCH.LINKBLUE : SWATCH.BLACK;   // links show in the standard link blue, like Lead Table 2026
   }
   function visibleMenuItems() {
     const pops = Array.from(document.querySelectorAll('.goog-menu, [role="menu"], [role="listbox"], .docs-toolbar-popup, .goog-popup'))
@@ -784,7 +784,12 @@
     });
     return reps;
   }
-  const isOfficeMade = (ev) => /^(mars|needs conf)/i.test(ev.createdBy || '');
+  const isOfficeMade = (ev) => !!ev.createdBy && normName(ev.createdBy) !== ev.calN;   // not booked by the rep = assigned by us
+  function meetingWords(title) {
+    const w = []; const t = String(title || '');
+    if (/1 ?v ?1|1:1|one on one|1 on 1/i.test(t)) w.push('1:1'); if (/approv/i.test(t)) w.push('approvals'); if (/clinic/i.test(t)) w.push('clinic'); if (/training/i.test(t)) w.push('training'); if (/meeting|mtg/i.test(t) && !w.length) w.push('meeting');
+    return w.length ? w.join(' & ') : t.slice(0, 40);
+  }
   const isOfficeCal = (calName) => CONFIG.OFFICE_CALENDARS.some((o) => normName(calName).includes(normName(o)));
   const isCxlTitle = (t) => /\b(cxl|cxld|cancel|cancelled|canceled|no[\s-]?show|noshow)\b|cxl/i.test(t);
   const isOffCell = (cell) => !!cell && !cell.ln && /^(SCHED(ULED)?\s*OFF|SO|NOW\s*OFF)(\s|$)/i.test(clean(cell.t));
@@ -792,9 +797,13 @@
   const isFixedPool = (x) => /^(PGT\b.*|CANCELS?)$/i.test(clean(x.t)) || (x.bg === COLORS.CYAN && !x.ln);
   const isDnf = (cell) => !!cell && /^DO NOT FILL$/i.test(clean(cell.t));
   const slotIndexFor = (min) => (min < 12 * 60 ? 0 : (min < 15 * 60 + 30 ? 1 : 2));
-  const placeOf = (ev) => (/indianapolis/i.test(ev.city) && ev.zip ? ev.zip : (ev.city || ev.zip || ''));
+  const PLACE_SHORT = { 'terre haute': 'TH' };
+  const placeOf = (ev) => (/indianapolis/i.test(ev.city) && ev.zip ? ev.zip : (PLACE_SHORT[normName(ev.city)] || ev.city || ev.zip || ''));
   const lastName = (job) => { const s = clean(job).replace(/^IN-\d+:\s*/i, ''); const parts = s.split(/\s+/); return parts.length ? parts[parts.length - 1] : ''; };
+  const TASK_WORDS = [[/follow ?-?up|f\/u/i, 'f/u'], [/be ?-?back/i, 'beback'], [/collect/i, 'Collect AR'], [/sign ?-?up|contract sign/i, 'SU'],
+    [/inspect/i, 'inspection'], [/adjust/i, 'adjuster'], [/walk/i, 'walk'], [/photo/i, 'photos'], [/change order/i, 'change order'], [/repair/i, 'repair'], [/measure/i, 'measure']];
   function shortTaskTitle(ev) {
+    const hit = TASK_WORDS.find(([re]) => re.test(ev.title)); if (hit) return hit[1];
     let t = ev.title;
     const jn = clean(ev.job).replace(/^IN-\d+:\s*/i, '');
     if (jn && t.toLowerCase().startsWith(jn.toLowerCase())) t = t.slice(jn.length).replace(/^[\s:(-]+/, '').replace(/\)$/, '');
@@ -973,7 +982,7 @@
             CONFIG.SLOTS.forEach((s2, i2) => {
               if (!(ev.sMin <= s2.start + 30 && ev.eMin >= s2.start + 60)) return;     // covers the slot's start
               const sa = `${rep.col}${block.slots[i2]}`; if (clean(cell(sa).t) || plan.get(sa)) return;
-              plan.add(sa, { text: `${fmtTask(ev.sMin)}-${fmtTask(ev.eMin)} ${ev.title}`.slice(0, 60), fill: SWATCH.RED1, tcolor: SWATCH.WHITE }, `AccuLynx meeting ${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)} covers the slot`);
+              plan.add(sa, { text: `${fmtTask(ev.sMin)}-${fmtTask(ev.eMin)} ${meetingWords(ev.title)}`, fill: SWATCH.RED1, tcolor: SWATCH.WHITE }, `AccuLynx meeting ${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)} covers the slot`);
               wroteSlot = true;
             });
             if (wroteSlot) return;
@@ -1085,6 +1094,65 @@
       if (ev.legs && !/\b[12]L\b/i.test(t)) { words.push(ev.legs); why.push(`${ev.legs} from the confirmation note`); }
       if (why.length) plan.add(addr, { text: words.join(' '), link: ln }, why.join('; '));
     }));
+
+    // ---- E3c. Bring cells this script wrote earlier up to the office format (only script-style wording is touched) ----
+    if (!past) {
+      const PROD_WORD = /^(roof|siding|sid|gutters|gut|windows|win|door|doors|s\/f|sf|insulation|insul|skylights|sky|chimney|\d+|,)$/i;
+      reps.forEach((rep) => {
+        if (!rep.calN) return;
+        const repEvents = dayEvents.filter((e) => e.calN === rep.calN);
+        // (d) Patrick Murphy's column is blue on the Lead Table
+        if (rep.cfg && /patrick murphy/i.test(rep.cfg.cal)) slotRows.forEach((rr) => { const a0 = `${rep.col}${rr}`; const x0 = cell(a0); if (!clean(x0.t) && !plan.get(a0) && x0.bg !== PATRICK_BLUE) plan.add(a0, { fill: 'blue' }, "Patrick Murphy's column is blue"); });
+        slotRows.forEach((rr) => {
+          const addr = `${rep.col}${rr}`; const x = cell(addr); const p0 = plan.get(addr);
+          const t = p0 && p0.text !== undefined ? clean(p0.text) : clean(x.t); if (!t) return;
+          const ln = p0 && p0.text !== undefined ? p0.link : x.ln; const id = jobIdOf(ln);
+          const rg = t.match(/^(\d{1,4})-(\d{1,4})\s+(.*)$/);
+          if (id && rg) {                                           // (b) task wording
+            const ev = repEvents.find((e) => e.ref === id && e.type === 1) || (byRef[id] || []).find((e) => e.date === iso && e.type === 1);
+            if (!ev) return;
+            const want = `${rg[1]}-${rg[2]} ${placeOf(ev)} ${shortTaskTitle(ev)}`.replace(/\s+/g, ' ').trim();
+            const rest = rg[3].toLowerCase();
+            if (want !== t && (rest.includes('..') || rest.includes(ev.title.toLowerCase().slice(0, 8)) || /followup|follow up/i.test(rest))) plan.add(addr, { text: want, link: ln }, `office task wording (${shortTaskTitle(ev)})`);
+            return;
+          }
+          if (id) {                                                 // (a) lead wording: product / last name + 1L/2L
+            const ev = (byRef[id] || []).find((e) => e.type === 2 && e.date === iso); if (!ev) return;
+            const tm = t.match(/^(\d{3,4}(?:\s*>\s*\d{3,4})?)\s+(.*)$/); if (!tm) return;
+            const places = [placeOf(ev), ev.city, ev.zip].filter(Boolean).sort((p, q) => q.length - p.length);
+            const pl = places.find((p) => tm[2].toLowerCase().startsWith(p.toLowerCase() + ' ') || tm[2].toLowerCase() === p.toLowerCase());
+            const m = pl ? [t, tm[1], tm[2].slice(0, pl.length), tm[2].slice(pl.length).trim()] : tm[2].match(/^(\S+)\s*(.*)$/) && [t, tm[1], tm[2].split(' ')[0], tm[2].split(' ').slice(1).join(' ')];
+            if (!m) return;
+            const restWords = m[3].split(/\s+/).filter(Boolean).filter((w) => !/^[12]L$/i.test(w));
+            const ln0 = lastName(ev.job).toLowerCase();
+            const scriptStyle = !restWords.length || restWords.every((w) => PROD_WORD.test(w.replace(/,$/, '')) || w.toLowerCase() === ln0 || /^[a-z]+\/[a-z/]+$/i.test(w));
+            if (!scriptStyle) { if (ev.legs && !/\b[12]L\b/i.test(t)) plan.add(addr, { text: `${t} ${ev.legs}`, link: ln }, `${ev.legs} from the confirmation note`); return; }
+            const tail = (!ev.isIns && ev.product) ? ev.product : lastName(ev.job);
+            const place = PLACE_SHORT[normName(m[2])] || m[2];
+            const want = `${m[1]} ${place} ${tail} ${ev.legs || ''}`.replace(/\s+/g, ' ').trim();
+            if (want !== t) plan.add(addr, { text: want, link: ln }, 'office lead wording (product / 1L-2L)');
+            return;
+          }
+          // (c) off / sick / meeting cells written from an AccuLynx title
+          const ev = repEvents.find((e) => e.type === 1 && !e.ref && (t === e.title || t.endsWith(' ' + e.title) || t === `${fmtTask(e.sMin)}-${fmtTask(e.eMin)} ${e.title}`.slice(0, 60)));
+          if (!ev) return;
+          let want, fill;
+          if (/\bsick\b/i.test(ev.title)) { want = 'SICK'; fill = SWATCH.RED1; }
+          else if (CONFIG.MEETING_TITLES.test(ev.title)) { want = `${fmtTask(ev.sMin)}-${fmtTask(ev.eMin)} ${meetingWords(ev.title)}`; fill = SWATCH.RED1; }
+          else { want = 'SCHED OFF'; fill = SWATCH.RED2; }
+          if (want !== t || x.bg !== hexOfSwatch(fill)) plan.add(addr, { text: want, fill, tcolor: fill === SWATCH.RED1 ? SWATCH.WHITE : SWATCH.BLACK, force: true }, `office wording for AccuLynx "${ev.title}"`);
+        });
+        // (e) two leads in the wrong time order -> swap them (earlier lead in the earlier row)
+        const leads = slotRows.map((rr) => { const a0 = `${rep.col}${rr}`; const x0 = cell(a0); const p1 = plan.get(a0); const t0 = p1 && p1.text !== undefined ? clean(p1.text) : clean(x0.t); const l0 = p1 && p1.text !== undefined ? p1.link : x0.ln; const ls = cellLeadStart(t0); return { a: a0, t: t0, ln: l0, bg: p1 && p1.fill ? hexOfSwatch(p1.fill) : x0.bg, min: l0 && ls && ls.min !== null && !/^\d{1,4}-\d/.test(t0) ? ls.min : null }; });
+        for (let i = 0; i < leads.length; i += 1) for (let j = i + 1; j < leads.length; j += 1) {
+          const A = leads[i], B = leads[j];
+          if (A.min === null || B.min === null || A.min <= B.min) continue;
+          plan.add(A.a, { text: B.t, link: B.ln, fill: B.bg ? (PALETTE[B.bg] || 'reset') : 'reset', force: true }, `time order: ${B.t.split(' ')[0]} belongs before ${A.t.split(' ')[0]}`);
+          plan.add(B.a, { text: A.t, link: A.ln, fill: A.bg ? (PALETTE[A.bg] || 'reset') : 'reset', force: true }, `time order: ${A.t.split(' ')[0]} belongs after ${B.t.split(' ')[0]}`);
+          const tmp = { ...A }; Object.assign(A, { t: B.t, ln: B.ln, bg: B.bg, min: B.min }); Object.assign(B, { t: tmp.t, ln: tmp.ln, bg: tmp.bg, min: tmp.min });
+        }
+      });
+    }
 
     // ---- E4. Gray note row: a note with nothing behind it in AccuLynx is removed (future days only) ----
     if (!past) {
@@ -1224,7 +1292,7 @@
       if (!clean(x.t) || plan.get(addr)) return;
       if (/^TAKEN$/i.test(clean(x.t))) return;               // Lead Slots marks taken pool cells in bright red - keep them
       const want = textColorFor(x.bg, !!x.ln);
-      const have = x.fg === '#ffffff' ? SWATCH.WHITE : (x.fg === '#000000' || !x.fg ? SWATCH.BLACK : 'other');
+      const have = x.fg === '#ffffff' ? SWATCH.WHITE : (x.fg === '#1155cc' ? SWATCH.LINKBLUE : (x.fg === '#000000' || !x.fg ? SWATCH.BLACK : 'other'));
       if (have !== want && !(want === SWATCH.BLACK && x.fg === GRAY_DNF)) plan.add(addr, { tcolor: want }, `letters were ${x.fg || 'default'} on ${x.bg || 'white'} - set to ${want}`);
     }));
 
@@ -1444,7 +1512,7 @@
           const newBg = p.fill ? (p.fill === 'reset' ? '' : hexOfSwatch(p.fill)) : before.bg;
           const linked = p.text !== undefined ? !!p.link : !!before.ln;
           const want = textColorFor(newBg, linked);
-          const haveFg = before.fg === '#ffffff' ? SWATCH.WHITE : SWATCH.BLACK;
+          const haveFg = before.fg === '#ffffff' ? SWATCH.WHITE : (before.fg === '#1155cc' ? SWATCH.LINKBLUE : SWATCH.BLACK);
           const tc = p.tcolor ? (p.tcolor === haveFg && !p.fill ? null : p.tcolor) : (p.fill && want !== haveFg ? want : null);
           if (tc) { await setColor(p.addr, 'text', tc); rec.done.push('text color'); }
           ownCells.add(p.addr);
