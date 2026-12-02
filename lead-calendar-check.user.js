@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.14.0
+// @version      1.14.1
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -124,7 +124,7 @@
     DRIVE_MIN: 30,   // a lead must end this many minutes before a "home by" / "off after" time
     // Type-1 (note) events that never block anything unless they overlap a slot.
     IGNORE_TITLES: /^(daily check-?ins?|sales meeting|weekly sales meeting|office meeting|sales clinic)/i,
-    MEETING_TITLES: /\b(meeting|mtg|1:1|one on one|clinic|training|huddle)\b/i,
+    MEETING_TITLES: /\b(meeting|mtg|1:1|1 ?vs ?1|1 on 1|one on one|approvals?|clinic|training|huddle)\b/i,
     OFF_TITLES: /\b(off|unavailable|vacation|pto|holiday|not working|out of office|no leads|home by|by \d|after \d|day off|night off)\b/i,
     // Job tasks (type-1 events tied to a job) that are not worth a cell.
     TRIVIAL_TASKS: /\b(text|call|check.?in|paired)\b/i,
@@ -873,7 +873,7 @@
             (poolCopies[id] || []).forEach((p) => { const pc = cell(p); const prest = clean(pc.t).replace(/^(\d{3,4})(\s*>\s*\d{3,4})?/, '').trim(); plan.add(p, { text: `${ls.tok} > ${newTok} ${prest}`.trim(), link: pc.ln }, `pool copy: time moved to ${fmtClock(ev.sMin)}`); });
           }
           if (slotRows.includes(r) && isWhiteBg(x.bg) && poolCopies[id]) {
-            plan.add(addr, { fill: SWATCH.GREEN, tcolor: SWATCH.BLACK }, 'Lead Pool lead booked on the rep calendar = assigned');
+            plan.add(addr, { fill: SWATCH.GREEN, tcolor: SWATCH.LINKBLUE }, 'Lead Pool lead booked on the rep calendar = assigned');
           }
         } else if (!pairedText) {
           // task written as a range, e.g. "330-430 Mrtinsville SAVE": compare the range with AccuLynx
@@ -1086,7 +1086,7 @@
       const id = jobIdOf(ln); if (!id || !t) return;
       const ev = (byRef[id] || []).find((e) => e.type === 2 && e.date === iso) || (byRef[id] || [])[0];
       if (!ev) return;
-      if (slotRows.includes(r) && isOfficeMade(ev) && isWhiteBg(x.bg) && !(p0 && p0.fill)) plan.add(addr, { fill: SWATCH.GREEN, tcolor: SWATCH.BLACK }, `booked by ${ev.createdBy} = assigned by us (pastel green)`);
+      if (slotRows.includes(r) && isOfficeMade(ev) && isWhiteBg(x.bg) && !(p0 && p0.fill)) plan.add(addr, { fill: SWATCH.GREEN, tcolor: SWATCH.LINKBLUE }, `booked by ${ev.createdBy} = assigned by us (pastel green)`);
       if (/^(\d{1,4})-(\d{1,4})\s/.test(t)) return;   // a task, not a lead
       const words = t.split(' '); const why = [];
       const ln0 = lastName(ev.job);
@@ -1134,7 +1134,7 @@
             return;
           }
           // (c) off / sick / meeting cells written from an AccuLynx title
-          const ev = repEvents.find((e) => e.type === 1 && !e.ref && (t === e.title || t.endsWith(' ' + e.title) || t === `${fmtTask(e.sMin)}-${fmtTask(e.eMin)} ${e.title}`.slice(0, 60)));
+          const ev = repEvents.find((e) => e.type === 1 && !e.ref && !/paired|riding|ride[\s-]?along|shadow/i.test(e.title) && (/\bsick\b/i.test(e.title) || CONFIG.MEETING_TITLES.test(e.title) || CONFIG.OFF_TITLES.test(e.title)) && (t === e.title || t.endsWith(' ' + e.title) || t === `${fmtTask(e.sMin)}-${fmtTask(e.eMin)} ${e.title}`.slice(0, 60)));
           if (!ev) return;
           let want, fill;
           if (/\bsick\b/i.test(ev.title)) { want = 'SICK'; fill = SWATCH.RED1; }
@@ -1348,7 +1348,7 @@
       return null;
     }
     const change = { text: opts.text, link: opts.link };
-    if (opts.green || (ev.type === 2 && isOfficeMade(ev))) { change.fill = SWATCH.GREEN; change.tcolor = SWATCH.BLACK; }
+    if (opts.green || (ev.type === 2 && isOfficeMade(ev))) { change.fill = SWATCH.GREEN; change.tcolor = opts.link ? SWATCH.LINKBLUE : SWATCH.BLACK; }
     else if (opts.task) { change.fill = SWATCH.RED1; change.tcolor = SWATCH.WHITE; }
     else { change.tcolor = SWATCH.BLACK; if (replaced || !isWhiteBg(cell(target).bg) && [COLORS.RED1, COLORS.RED2].includes(cell(target).bg)) change.fill = SWATCH.WHITE; }
     const why = `${opts.rebook ? 'rebooked from ' + opts.rebook + ': ' : ''}${ev.type === 2 ? 'appointment' : 'job task'} on ${ev.cal}${ev.createdBy ? ' (made by ' + ev.createdBy + ')' : ''} ${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)}${replaced ? ` (replaced "${replaced}")` : ''}${target !== primary ? ' (slot full, used ' + (block.slots.includes(+splitAddr(target).row) ? 'another row' : 'the note/flags row') + ')' : ''}`;
