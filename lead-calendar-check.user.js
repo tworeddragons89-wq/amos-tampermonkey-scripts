@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.12.1
+// @version      1.13.0
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -127,7 +127,7 @@
     MEETING_TITLES: /\b(meeting|mtg|1:1|one on one|clinic|training|huddle)\b/i,
     OFF_TITLES: /\b(off|unavailable|vacation|pto|holiday|not working|out of office|no leads|home by|by \d|after \d|day off|night off)\b/i,
     // Job tasks (type-1 events tied to a job) that are not worth a cell.
-    TRIVIAL_TASKS: /\b(text|call|follow ?up|check.?in|paired|1:1)\b/i,
+    TRIVIAL_TASKS: /\b(text|call|check.?in|paired)\b/i,
     MAX_ROW: 100
   };
 
@@ -389,7 +389,8 @@
     const add = (re, w) => { if (re.test(src) && !out.includes(w)) out.push(w); };
     add(/roof/, 'roof'); add(/\bsid(ing)?\b|hardie|vinyl/, 'siding'); add(/gutter/, 'gutters'); add(/window/, 'windows');
     add(/door/, 'door'); add(/soffit|fascia|s\/f/, 's/f'); add(/insulat/, 'insulation'); add(/skylight/, 'skylights'); add(/chimney/, 'chimney');
-    if (out.length <= 1) return out[0] || '';
+    if (out.length === 1) { const q = src.match(new RegExp('(\\d+)\\s*' + out[0].replace('/', '\\/').slice(0, 4))); return q ? `${q[1]} ${out[0]}` : out[0]; }
+    if (!out.length) return '';
     const short = { siding: 'sid', windows: 'win', gutters: 'gut', 's/f': 'sf', skylights: 'sky', insulation: 'insul' };
     return out.map((w) => short[w] || w).join(', ');
   }
@@ -397,11 +398,12 @@
     const txt = String(details || '');
     const notes = txt.replace(/^[\s\S]*?(Lead Notes:|NOTES:)/i, '');
     const isIns = /\binsurance\b|\bclaim\b|adjuster|hail|storm damage|inspection/i.test(notes);
-    return { isIns, product: isIns ? '' : productOf(notes) };
+    const legs = (txt.match(/\b([12])\s?L\b/g) || []).pop();
+    return { isIns, product: isIns ? '' : productOf(notes), legs: legs ? legs.replace(/\s/g, '') : '' };
   }
   function leadText(ev) {
     const tail = (!ev.isIns && ev.product) ? ev.product : lastName(ev.job);
-    return `${fmtLead(ev.sMin)} ${placeOf(ev)} ${tail}`.replace(/\s+/g, ' ').trim();
+    return `${fmtLead(ev.sMin)} ${placeOf(ev)} ${tail} ${ev.legs || ''}`.replace(/\s+/g, ' ').trim();
   }
   function parseLocal(v) {
     if (!v) return null;
@@ -782,6 +784,7 @@
     });
     return reps;
   }
+  const isOfficeMade = (ev) => /^(mars|needs conf)/i.test(ev.createdBy || '');
   const isOfficeCal = (calName) => CONFIG.OFFICE_CALENDARS.some((o) => normName(calName).includes(normName(o)));
   const isCxlTitle = (t) => /\b(cxl|cxld|cancel|cancelled|canceled|no[\s-]?show|noshow)\b|cxl/i.test(t);
   const isOffCell = (cell) => !!cell && !cell.ln && /^(SCHED(ULED)?\s*OFF|SO|NOW\s*OFF)(\s|$)/i.test(clean(cell.t));
@@ -966,6 +969,14 @@
             // touches is still open or holds a lead (a meeting on a day off needs no note)
             const matters = CONFIG.SLOTS.some((s, i) => { if (!(ev.sMin < s.last + CONFIG.LEAD_MIN && ev.eMin > s.start)) return false; const sc = cell(`${rep.col}${block.slots[i]}`); return !clean(sc.t) || !!sc.ln; });
             if (!matters) return;
+            let wroteSlot = false;
+            CONFIG.SLOTS.forEach((s2, i2) => {
+              if (!(ev.sMin <= s2.start + 30 && ev.eMin >= s2.start + 60)) return;     // covers the slot's start
+              const sa = `${rep.col}${block.slots[i2]}`; if (clean(cell(sa).t) || plan.get(sa)) return;
+              plan.add(sa, { text: `${fmtTask(ev.sMin)}-${fmtTask(ev.eMin)} ${ev.title}`.slice(0, 60), fill: SWATCH.RED1, tcolor: SWATCH.WHITE }, `AccuLynx meeting ${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)} covers the slot`);
+              wroteSlot = true;
+            });
+            if (wroteSlot) return;
             const na = `${rep.col}${block.note}`;
             const text = `${fmtTask(ev.sMin)}-${fmtTask(ev.eMin)} ${ev.title}`.slice(0, 60);
             const have = clean(cell(na).t);
@@ -996,8 +1007,11 @@
               }
               return;
             }
-            const fill = late ? SWATCH.RED1 : SWATCH.RED2;
-            plan.add(addr, { text: ev.title.slice(0, 60), fill, tcolor: fill === SWATCH.RED1 ? SWATCH.WHITE : SWATCH.BLACK }, `AccuLynx: "${ev.title}" ${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)}`);
+            const sick = /\bsick\b/i.test(ev.title);
+            const isOff = !sick && (ev.allDay || /\boff\b|block|unavailable|vacation|pto|day off/i.test(ev.title));
+            const word = sick ? 'SICK' : (isOff ? 'SCHED OFF' : ev.title.slice(0, 60));
+            const fill = sick ? SWATCH.RED1 : (isOff ? SWATCH.RED2 : (late ? SWATCH.RED1 : SWATCH.RED2));
+            plan.add(addr, { text: word, fill, tcolor: fill === SWATCH.RED1 ? SWATCH.WHITE : SWATCH.BLACK }, `AccuLynx: "${ev.title}" ${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)}`);
           });
         });
       });
@@ -1056,17 +1070,20 @@
       });
     }
 
-    // ---- E3b. Retail leads show the product, not the last name (pool and slot rows) ----
+    // ---- E3b. Lead wording the office uses: product for retail, 1L/2L, pastel green when we booked it ----
     [...block.pool, ...slotRows].forEach((r) => CONFIG.REP_COLS.forEach((c) => {
       const addr = `${c}${r}`; const x = cell(addr); const p0 = plan.get(addr);
       const t = p0 && p0.text !== undefined ? clean(p0.text) : clean(x.t); const ln = p0 && p0.text !== undefined ? p0.link : x.ln;
       const id = jobIdOf(ln); if (!id || !t) return;
       const ev = (byRef[id] || []).find((e) => e.type === 2 && e.date === iso) || (byRef[id] || [])[0];
-      if (!ev || ev.isIns || !ev.product) return;
-      const ln0 = lastName(ev.job); if (!ln0) return;
-      const words = t.split(' '); if (words[words.length - 1].toLowerCase() !== ln0.toLowerCase()) return;
-      words[words.length - 1] = ev.product;
-      plan.add(addr, { text: words.join(' '), link: ln }, `retail lead - product (${ev.product}) instead of the last name`);
+      if (!ev) return;
+      if (slotRows.includes(r) && isOfficeMade(ev) && isWhiteBg(x.bg) && !(p0 && p0.fill)) plan.add(addr, { fill: SWATCH.GREEN, tcolor: SWATCH.BLACK }, `booked by ${ev.createdBy} = assigned by us (pastel green)`);
+      if (/^(\d{1,4})-(\d{1,4})\s/.test(t)) return;   // a task, not a lead
+      const words = t.split(' '); const why = [];
+      const ln0 = lastName(ev.job);
+      if (!ev.isIns && ev.product && ln0 && words[words.length - 1].toLowerCase() === ln0.toLowerCase()) { words[words.length - 1] = ev.product; why.push(`product (${ev.product}) instead of the last name`); }
+      if (ev.legs && !/\b[12]L\b/i.test(t)) { words.push(ev.legs); why.push(`${ev.legs} from the confirmation note`); }
+      if (why.length) plan.add(addr, { text: words.join(' '), link: ln }, why.join('; '));
     }));
 
     // ---- E4. Gray note row: a note with nothing behind it in AccuLynx is removed (future days only) ----
@@ -1263,7 +1280,7 @@
       return null;
     }
     const change = { text: opts.text, link: opts.link };
-    if (opts.green) { change.fill = SWATCH.GREEN; change.tcolor = SWATCH.BLACK; }
+    if (opts.green || (ev.type === 2 && isOfficeMade(ev))) { change.fill = SWATCH.GREEN; change.tcolor = SWATCH.BLACK; }
     else if (opts.task) { change.fill = SWATCH.RED1; change.tcolor = SWATCH.WHITE; }
     else { change.tcolor = SWATCH.BLACK; if (replaced || !isWhiteBg(cell(target).bg) && [COLORS.RED1, COLORS.RED2].includes(cell(target).bg)) change.fill = SWATCH.WHITE; }
     const why = `${opts.rebook ? 'rebooked from ' + opts.rebook + ': ' : ''}${ev.type === 2 ? 'appointment' : 'job task'} on ${ev.cal}${ev.createdBy ? ' (made by ' + ev.createdBy + ')' : ''} ${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)}${replaced ? ` (replaced "${replaced}")` : ''}${target !== primary ? ' (slot full, used ' + (block.slots.includes(+splitAddr(target).row) ? 'another row' : 'the note/flags row') + ')' : ''}`;
