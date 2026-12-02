@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.9.4
+// @version      1.9.5
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -1628,7 +1628,9 @@
     const who = await waitFor(() => [...document.querySelectorAll('li,div,span,a')].filter(e => visible(e) && e.innerText && isWho(e.innerText.trim()))
       .sort((x, y) => x.querySelectorAll('*').length - y.querySelectorAll('*').length)[0], 6000);
     if (who) { fire(who); await sleep(700); }
-    if (!who || !isWho(clean(asg.value))) problem(L, 'Could not pick "' + L.assign + '" in Assign to - check it');
+    if (who && !isWho(clean(asg.value))) { const rad = who.closest('li,.form-v3-radio') ; const lab2 = (rad && rad.querySelector('label,input')) || who; fire(lab2); await sleep(700); }
+    // if the list would not take it here, the Rep step on the job page assigns it afterwards - only report it if THAT fails too
+    if (!who || !isWho(clean(asg.value))) L.assignDeferred = true;
 
     setValue(f('Notes'), L.notesText);
     const start = new Date(L.start), end = new Date(L.end);
@@ -1744,6 +1746,28 @@
     const ok = await waitFor(() => /submitted successfully/i.test(document.body.innerText) || (ed.ckeditorInstance && ed.ckeditorInstance.getData() === '' && document.body.innerText.length > before), 15000);
     if (!ok) throw new Error('reply did not post');
     await sleep(1500);
+  }
+  // start a brand-new Job Message (Communications > New Message > Job Message) - used when an old job has no thread to reply in
+  async function postNewJobMessage(text) {
+    const txt = e => (e.innerText || e.textContent || '').replace(/\s+/g, ' ').trim();
+    const nm = await waitFor(() => [...document.querySelectorAll('button')].find(b => visible(b) && /^New Message/i.test(txt(b))), 10000);
+    if (!nm) throw new Error('New Message button not found');
+    nm.click(); await sleep(800);
+    const jm = await waitFor(() => [...document.querySelectorAll('a,li,button,div,span')].filter(e => visible(e) && /^Job Message$/i.test(txt(e))).sort((a, b) => a.querySelectorAll('*').length - b.querySelectorAll('*').length)[0], 6000);
+    if (!jm) throw new Error('Job Message choice not found');
+    fire(jm); await sleep(1500);
+    const ed = await waitFor(() => [...document.querySelectorAll('[contenteditable="true"],textarea')].find(visible), 10000);
+    if (!ed) throw new Error('new message box not found');
+    ed.focus();
+    if (ed.ckeditorInstance) ed.ckeditorInstance.setData(text.split('\n').map(l => '<p>' + (l.replace(/&/g, '&amp;').replace(/</g, '&lt;') || '&nbsp;') + '</p>').join(''));
+    else if (ed.tagName === 'TEXTAREA') setValue(ed, text);
+    else document.execCommand('insertText', false, text);
+    await sleep(800);
+    const send = await waitFor(() => [...document.querySelectorAll('button')].find(b => visible(b) && !b.disabled && /^Send$/i.test(txt(b))), 6000);
+    if (!send) throw new Error('Send button not available on the new message');
+    send.click();
+    if (!(await waitFor(() => /submitted successfully/i.test(document.body.innerText), 15000))) throw new Error('new message did not post');
+    await sleep(2000);
   }
   // open the notes thread: the one whose preview shows one of the marks, else the oldest (last) thread in the list
   async function openNotesThread(marks, fallbackOldest) {
@@ -1989,6 +2013,11 @@
         await sleep(2500);
         progress(L, 'assigning ' + L.assign + '…');
         try { await assignRep(L.assign); } catch (e) { problem(L, 'Assign to ' + L.assign + ': ' + e.message + ' - do it by hand'); }
+        if (L.plan.kind === 'revive') {
+          const jobName = clean((document.title || '').replace(/\s*[·|-]\s*AccuLynx.*$/i, ''));
+          const typed = clean(L.first + ' ' + L.last);
+          if (jobName && typed && jobName.toLowerCase() !== typed.toLowerCase() && !L.nameFlagged) { L.nameFlagged = true; problem(L, 'The old job is named "' + jobName + '" but you typed "' + typed + '" - change the contact name by hand if needed'); }
+        }
         // existing (revived / duplicate) jobs also get the Street View + overview pictures, same as a new lead
         if (L.plan.kind === 'revive' && !L.photosDone) { L.photosDone = true; saveL(L); return go(L, 'photos', '/jobphotos'); }
         return go(L, 'comments', '/communications');
@@ -2001,8 +2030,15 @@
         const src = 'Lead Source: ' + L.leadSource;
         try {
           if (L.plan.kind === 'revive') {
-            if (!(await openNotesThread(['Lead Source:', 'Initial Appt'], true))) throw new Error('no message thread found to post the notes in');
-            await replyInThread('NEW LEAD INFO (' + new Date().toLocaleDateString('en-US') + ')\n' + L.notesText + '\n\n' + (L.plan.keepAppt ? 'Requested Appt (existing appointment NOT changed): ' : 'Initial Appt: ') + L.apptText);
+            const newInfo = 'NEW LEAD INFO (' + new Date().toLocaleDateString('en-US') + ')\n' + L.notesText + '\n\n' + (L.plan.keepAppt ? 'Requested Appt (existing appointment NOT changed): ' : 'Initial Appt: ') + L.apptText;
+            if (!(await openNotesThread(['Lead Source:', 'Initial Appt'], true))) {
+              // an old job with no notes thread (only a "marked Dead" message): start a new job message instead
+              await postNewJobMessage(newInfo);
+              await postNewJobMessage(CONFIG.SIGNATURE);
+              L.commentsDone = true; saveL(L);
+              return go(L, 'task', '');
+            }
+            await replyInThread(newInfo);
           } else {
             if (!(await openNotesThread([src, L.notesText.split('\n')[1] || src], false))) throw new Error('notes message not found in Communications');
             if (L.rawPost) await replyInThread(L.rawPost);
