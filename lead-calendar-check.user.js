@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.9.1
+// @version      1.10.0
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -52,7 +52,7 @@
   - Every customer appointment on the Mars 2 calendar is put in that day's Lead Pool if it is missing
     (white, linked, in a DO NOT FILL or empty pool cell). A gray-row note with nothing behind it on the
     rep's AccuLynx calendar is removed - the calendar is the only source.
-  - Managers' empty slots get "paired"; reps with no AccuLynx calendar (Colin) get "SELF GEN".
+  - Managers' empty slots get "paired"; reps with no AccuLynx calendar (noCalendar in CONFIG) get "SELF GEN".
   - Letters are black (links blue); white only on dark red cells and Patrick Murphy's blue column. Any white
     letters elsewhere in the pool/slot rows are corrected. Every cell the script writes gets Arial 9,
     wrapped, centered and middle-aligned.
@@ -90,14 +90,12 @@
     REPS: [
       { first: 'Brian',   cal: 'Brian Freeman' },
       { first: 'Cody',    cal: 'Cody Tumey', manager: true },
-      { first: 'Colin',   cal: 'Colin Spaeth', noCalendar: true },
       { first: 'Dakota',  cal: 'Dakota Douglass' },
       { first: 'David',   cal: 'David Karandos' },
       { first: 'Duke',    cal: 'Duke Antonijevic', manager: true },
       { first: 'Eric',    cal: 'Eric Bugh', manager: true },
       { first: 'Freddy',  cal: 'Fredrick Contreras' },
       { first: 'Hunter',  cal: 'Hunter Sroufe' },
-      { first: 'Jeremy',  cal: 'Jeremy Hilton' },
       { first: 'Leah',    cal: 'Leah Young' },
       { first: 'Matthew', alias: ['Matt'], cal: 'Matt LLoyd' },
       { first: 'Nick',    cal: 'Nick Durm', manager: true },
@@ -271,6 +269,12 @@
           if (cals.length < 5) cals = scrapeCalendars();
           if (cals.length) GM_setValue('lcc_calendars', { ts: Date.now(), list: cals });
           GM_setValue('lcc_response', { id: req.id, ok: true, data: cals });
+        } else if (req.type === 'details') {
+          const out = {};
+          for (const id of req.payload || []) {
+            try { const r = await fetch(`/api/v4/appointments/${id}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } }); if (r.ok) { const d = await r.json(); out[id] = { by: d.CreatedBY || '', at: d.Attendees || [] }; } } catch (e) { /* skip */ }
+          }
+          GM_setValue('lcc_response', { id: req.id, ok: true, data: out });
         } else if (req.type === 'search') {
           const r = await fetch('/api/v4/appointments/search', {
             method: 'POST', credentials: 'same-origin',
@@ -364,6 +368,19 @@
     if (!resp.ok) throw new Error(`AccuLynx search failed (${resp.status || resp.error || 'unknown'}). Make sure you are logged in to AccuLynx and the calendar page is open.`);
     return JSON.parse(resp.data);
   }
+  async function fetchDetails(ids, log) {
+    const out = {}; if (!ids.length) return out;
+    let direct = true;
+    for (let i = 0; i < ids.length && direct; i += 6) {
+      const part = ids.slice(i, i + 6);
+      const rs = await Promise.all(part.map((id) => gmRequest({ method: 'GET', url: `https://my.acculynx.com/api/v4/appointments/${id}`, headers: { Accept: 'application/json' } }).catch(() => null)));
+      rs.forEach((r, k) => { if (r && r.status === 200) { try { const d = JSON.parse(r.responseText); out[part[k]] = { by: d.CreatedBY || '', at: d.Attendees || [] }; } catch (e) { /* skip */ } } else direct = false; });
+    }
+    if (direct) return out;
+    log('Reading appointment details through the AccuLynx tab...');
+    try { const resp = await relay('details', ids.filter((id) => !out[id])); if (resp.ok) Object.assign(out, resp.data || {}); } catch (e) { log('Could not read appointment details (creator / attendees).'); }
+    return out;
+  }
   function parseLocal(v) {
     if (!v) return null;
     if (typeof v === 'object') v = v.Local || v.local || v.DateTime || v.Value || '';
@@ -437,7 +454,7 @@
         out.push({
           cal, calN: normName(cal), title: clean(e.Title || ''), type: +(e.EventType || 0),
           job: clean((e.Meta && (e.Meta.jobName || e.Meta.JobName)) || e.JobName || ''),
-          ref: String(e.ReferenceId || e.JobId || ''), date: s.date, sMin: s.min,
+          id: String(e.EventId || ''), ref: String(e.ReferenceId || e.JobId || ''), date: s.date, sMin: s.min,
           eMin: en && en.date === s.date ? en.min : (allDay ? 24 * 60 : s.min + 60), city, zip, allDay,
           outcome: clean(o.Outcome && (o.Outcome.Name || o.Outcome.name) || '')
         });
@@ -853,7 +870,7 @@
       }
       if (x.bg === COLORS.GREEN && slotRows.includes(r)) plan.add(addr, { fill: SWATCH.WHITE }, 'pastel green but not assigned on any rep calendar - back to white');
       if (sameDay.length) { report.left(`${tag}: only found on ${sameDay[0].cal} (${sameDay[0].title}).`); return; }
-      report.left(`${tag}: not on any AccuLynx calendar${pairedText ? '' : ' (job ' + id.slice(0, 8) + ')'}.`);
+      report.left(`${tag}: no appointment for this job on any AccuLynx calendar (deleted, moved off the calendar, or never booked)${pairedText ? '' : ' (job ' + id.slice(0, 8) + ')'}.`);
     }));
 
     // ---- B. pool copies ----
@@ -946,7 +963,11 @@
                 const st = ls && ls.min !== null ? ls.min : (rg ? rangeTokToMin(rg[1]) : null);
                 const en = st === null ? null : (rg && rangeTokToMin(rg[2]) !== null ? rangeTokToMin(rg[2]) : st + CONFIG.LEAD_MIN + CONFIG.DRIVE_MIN);
                 const clash = st === null ? false : (ev.allDay || (ev.sMin < en && ev.eMin > st));
-                if (clash) report.left(`${dayTag(rep)} ${slot.name}: AccuLynx says "${ev.title}" (${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)}) but the slot holds "${x.t.slice(0, 30)}".`);
+                if (clash) {
+                  const lev = (ctx.byRef[jobIdOf(x.ln)] || []).find((e2) => e2.date === iso && e2.type === 2);
+                  const who = lev ? (lev.createdBy ? ` The lead was booked by ${lev.createdBy}${lev.createdBy === 'Mars 2 (Confo)' || /^mars/i.test(lev.createdBy) ? ' (the office)' : ''}.` : '') : ' The lead is not on any AccuLynx calendar (deleted or never booked) - the cell is stale.';
+                  report.left(`${dayTag(rep)} ${slot.name}: AccuLynx says "${ev.title}" (${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)}) but the slot holds "${x.t.slice(0, 30)}".${who}`);
+                }
               }
               return;
             }
@@ -1152,6 +1173,7 @@
     }));
 
     // ---- G. report-only checks ----
+    const slotCellsAll = {}; slotRows.forEach((rr) => CONFIG.REP_COLS.forEach((cc) => { const id0 = jobIdOf(cell(`${cc}${rr}`).ln); if (id0) (slotCellsAll[id0] = slotCellsAll[id0] || []).push(`${cc}${rr}`); }));
     [...block.pool, ...allRows].forEach((r) => CONFIG.REP_COLS.forEach((c) => {
       const addr = `${c}${r}`; const x = cell(addr);
       if (x.raw && !x.t && !plan.get(addr)) plan.add(addr, { text: '' }, 'cell held only spaces (it threw off the column B count)');
@@ -1163,7 +1185,16 @@
       if (x.bg === COLORS.YELLOW && x.ln) {
         const id = jobIdOf(x.ln);
         const still = dayEvents.find((e) => e.ref.startsWith(id) && e.type === 2 && repByCal[e.calN] && !isCxlTitle(e.title));
-        if (still) report.left(`${label} ${addr} "${t.slice(0, 30)}" is yellow on the sheet but AccuLynx still has it ${fmtClock(still.sMin)} on ${still.cal}.`);
+        if (still) {
+          const nr = repByCal[still.calN];
+          const rest = t.replace(/^(\d{3,4})(>\s*\d{3,4})?\s*/, '');
+          const already = (slotCellsAll[id] || []).some((a) => a !== addr && cell(a).bg !== COLORS.YELLOW);
+          if (already) { /* the rebooked appointment is already on the sheet */ }
+          else if (slotRows.includes(r)) {
+            const placed = placeAppointment(ctx, block, nr, still, { text: `${fmtLead(still.sMin)} ${rest}`.trim(), link: x.ln, rebook: addr });
+            if (!placed) report.left(`${label} ${addr} "${t.slice(0, 30)}": rebooked in AccuLynx to ${fmtClock(still.sMin)} on ${still.cal}${still.createdBy ? ' (by ' + still.createdBy + ')' : ''}, but that slot is taken - please place it.`);
+          } else report.left(`${label} ${addr} "${t.slice(0, 30)}" is yellow on the sheet but AccuLynx still has it ${fmtClock(still.sMin)} on ${still.cal}.`);
+        }
       }
     }));
   }
@@ -1192,7 +1223,7 @@
     if (opts.green) { change.fill = SWATCH.GREEN; change.tcolor = SWATCH.BLACK; }
     else if (opts.task) { change.fill = SWATCH.RED1; change.tcolor = SWATCH.WHITE; }
     else { change.tcolor = SWATCH.BLACK; if (replaced || !isWhiteBg(cell(target).bg) && [COLORS.RED1, COLORS.RED2].includes(cell(target).bg)) change.fill = SWATCH.WHITE; }
-    const why = `${ev.type === 2 ? 'appointment' : 'job task'} on ${ev.cal} ${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)}${replaced ? ` (replaced "${replaced}")` : ''}${target !== primary ? ' (slot full, used ' + (block.slots.includes(+splitAddr(target).row) ? 'another row' : 'the note/flags row') + ')' : ''}`;
+    const why = `${opts.rebook ? 'rebooked from ' + opts.rebook + ': ' : ''}${ev.type === 2 ? 'appointment' : 'job task'} on ${ev.cal}${ev.createdBy ? ' (made by ' + ev.createdBy + ')' : ''} ${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)}${replaced ? ` (replaced "${replaced}")` : ''}${target !== primary ? ' (slot full, used ' + (block.slots.includes(+splitAddr(target).row) ? 'another row' : 'the note/flags row') + ')' : ''}`;
     plan.add(target, change, why);
     ctx.placedRefs.add(key);
     return target;
@@ -1250,6 +1281,27 @@
     }
     log(`Paired appointments (Attendees) added to ${events.filter((e) => e.attendeeOf).length} extra rep calendar slot(s).`);
     log(`AccuLynx events: ${events.length}.`);
+    // Who created each customer appointment, and who else attends it (AccuLynx only shows this on the appointment itself)
+    {
+      const calById = {}; calendars.forEach((c) => { calById[String(c.id).toLowerCase()] = c; });
+      const firstDay = opts.includePast ? isoDate(range.start) : [isoDate(range.start), todayIso()].sort()[1];
+      const want = events.filter((e) => e.id && !e.attendeeOf && e.type === 2 && e.date >= firstDay && e.date <= isoDate(range.end));
+      const det = await fetchDetails(want.map((e) => e.id), log);
+      let added = 0;
+      want.forEach((e) => {
+        const d = det[e.id]; if (!d) return;
+        const by = calById[String(d.by || '').toLowerCase()];
+        e.createdBy = by ? by.name : (d.by ? 'another user' : '');
+        (d.at || []).forEach((a) => {
+          const aid = String((a && (a.UserID || a.UserId || a.CalendarID || a.CalendarId || a.Id || a.ID)) || '').toLowerCase();
+          const c = calById[aid] || calendarForPerson(typeof a === 'string' ? a : (a.Name || a.FullName || a.DisplayName || [a.FirstName, a.LastName].filter(Boolean).join(' ')), calendars);
+          if (!c || normName(c.name) === e.calN) return;
+          if (events.some((x) => x.calN === normName(c.name) && x.ref === e.ref && x.date === e.date)) return;
+          events.push(Object.assign({}, e, { cal: c.name, calN: normName(c.name), attendeeOf: e.cal })); added += 1;
+        });
+      });
+      log(`Checked ${Object.keys(det).length} appointment(s) for creator and attendees; ${added} attendee copy(ies) added.`);
+    }
     const byRef = {}; events.forEach((e) => { if (e.ref) (byRef[e.ref] = byRef[e.ref] || []).push(e); });
     // short-id lookup too (links hold the full id; events hold the full id - keep both)
     const byRefFull = byRef;
@@ -1461,7 +1513,7 @@
     lDates.appendChild(el('input', 'width:190px;padding:4px 6px', null, { 'data-f': 'dates', placeholder: '11/9-11/15 (blank = open tab)' }));
     const lPrev = el('label', '', null, { title: 'Shows what it would change without touching the sheet' });
     lPrev.appendChild(el('input', '', null, { type: 'checkbox', 'data-f': 'preview' })); lPrev.appendChild(document.createTextNode(' Preview only'));
-    const lPast = el('label', '', null, { title: 'Also write paired / SELF GEN into empty manager and Colin cells on days that already passed' });
+    const lPast = el('label', '', null, { title: 'Also write paired / SELF GEN into empty manager cells on days that already passed' });
     lPast.appendChild(el('input', '', null, { type: 'checkbox', 'data-f': 'fillPast', checked: true })); lPast.appendChild(document.createTextNode(" Fill past days' paired/SELF GEN"));
     const lInc = el('label', '', null, { title: 'Also check days that are already over' });
     lInc.appendChild(el('input', '', null, { type: 'checkbox', 'data-f': 'includePast' })); lInc.appendChild(document.createTextNode(' Include past days'));
