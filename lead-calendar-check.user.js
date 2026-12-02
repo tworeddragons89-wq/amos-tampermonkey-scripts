@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.15.2
+// @version      1.15.3
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -1138,10 +1138,19 @@
             return;
           }
           // (c0) a SCHED OFF this script wrote that is really a meeting (1:1, approvals ...) -> the meeting wording
-          if (/^SCHED OFF$/i.test(t) && ctx.ownCells && ctx.ownCells.has(addr) && !p0) {
+          const ownCell = !!(ctx.ownCells && ctx.ownCells.has(addr)) && !p0;
+          if ((/^SCHED OFF$/i.test(t) || /^\d{1,4}-\d{1,4} (approvals|1:1|clinic|training|meeting)\b/i.test(t)) && ownCell) {
             const si = slotRows.indexOf(rr); const sl = CONFIG.SLOTS[si];
             const mtg = repEvents.find((e) => e.type === 1 && !e.ref && !e.allDay && CONFIG.MEETING_TITLES.test(e.title) && !/paired|riding|ride[\s-]?along|shadow/i.test(e.title) && e.sMin <= sl.start + 30 && e.eMin >= sl.start + 60);
+            const mtgText = mtg ? `${fmtTask(mtg.sMin)}-${fmtTask(mtg.eMin)} ${meetingWords(mtg.title)}` : '';
+            if (mtg && mtgText === t) return;
             if (mtg) { plan.add(addr, { text: `${fmtTask(mtg.sMin)}-${fmtTask(mtg.eMin)} ${meetingWords(mtg.title)}`, fill: SWATCH.RED1, tcolor: SWATCH.WHITE, force: true }, `was SCHED OFF but AccuLynx says "${mtg.title}" - meeting wording`); return; }
+          }
+          // (c1) a "paired" this script wrote on a slot that a real off note (block, funeral, off ...) covers -> SCHED OFF
+          if (/^paired$/i.test(t) && ownCell) {
+            const sl1 = CONFIG.SLOTS[slotRows.indexOf(rr)];
+            const off1 = repEvents.find((e) => e.type === 1 && !e.ref && !/paired|riding|ride[\s-]?along|shadow/i.test(e.title) && /\boff\b|\bblock|unavailable|vacation|pto|day off|funeral|birthday|catch ?up/i.test(e.title) && (e.allDay || (e.sMin <= sl1.start + CONFIG.LEAD_MIN + CONFIG.DRIVE_MIN && e.eMin > sl1.start)));
+            if (off1) { plan.add(addr, { text: 'SCHED OFF', fill: SWATCH.RED2, tcolor: SWATCH.BLACK, force: true }, `was paired but AccuLynx says "${off1.title}" - SCHED OFF`); return; }
           }
           // (c) off / sick / meeting cells written from an AccuLynx title
           const ev = repEvents.find((e) => e.type === 1 && !e.ref && !/paired|riding|ride[\s-]?along|shadow/i.test(e.title) && (/\bsick\b/i.test(e.title) || CONFIG.MEETING_TITLES.test(e.title) || CONFIG.OFF_TITLES.test(e.title)) && (t === e.title || t.endsWith(' ' + e.title) || t === `${fmtTask(e.sMin)}-${fmtTask(e.eMin)} ${e.title}`.slice(0, 60)));
@@ -1234,12 +1243,13 @@
       });
     }
 
-    // ---- H2a. stray "PGT & Call 1st" cells in the rep columns of the Lead Pool (the real ones sit at the far right) ----
+    // ---- H2a. stray "PGT & Call 1st" cells: the office keeps exactly two at the far right of each pool row; any further ones are leftovers ----
     const strayPgt = new Set();
     block.pool.forEach((r) => {
-      const farRight = ['X', 'Y'].some((c) => /^PGT\b/i.test(clean(cell(`${c}${r}`).t)));
-      if (!farRight) return;
-      CONFIG.REP_COLS.forEach((c) => { const a = `${c}${r}`; const x = cell(a); if (/^PGT\s*&\s*Call 1st$/i.test(clean(x.t)) && !x.ln && !plan.get(a)) { strayPgt.add(a); plan.add(a, { text: '', fill: 'reset', force: true }, 'stray "PGT & Call 1st" in the rep columns - the real ones are at the far right'); } });
+      const pg = ['C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z']
+        .filter((c) => /^PGT\s*&\s*Call 1st$/i.test(clean(cell(`${c}${r}`).t)) && !cell(`${c}${r}`).ln);
+      if (pg.length <= 2) return;
+      pg.slice(0, pg.length - 2).forEach((c) => { const a = `${c}${r}`; if (!CONFIG.REP_COLS.includes(c) || plan.get(a)) return; strayPgt.add(a); plan.add(a, { text: '', fill: 'reset', force: true }, 'extra "PGT & Call 1st" - the office keeps only the two at the far right of the pool row'); });
     });
 
     // ---- H2b. Lead Pool copies: every assigned (pastel green) lead in a rep slot needs a lime copy in the Lead Pool, any day ----
