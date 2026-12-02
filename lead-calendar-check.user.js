@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.15.1
+// @version      1.15.2
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -787,7 +787,7 @@
   const isOfficeMade = (ev) => !!ev.createdBy && normName(ev.createdBy) !== ev.calN;   // not booked by the rep = assigned by us
   function meetingWords(title) {
     const w = []; const t = String(title || '');
-    if (/1 ?v ?1|1:1|one on one|1 on 1/i.test(t)) w.push('1:1'); if (/approv/i.test(t)) w.push('approvals'); if (/clinic/i.test(t)) w.push('clinic'); if (/training/i.test(t)) w.push('training'); if (/meeting|mtg/i.test(t) && !w.length) w.push('meeting');
+    if (/1 ?vs? ?1|1:1|one on one|1 on 1/i.test(t)) w.push('1:1'); if (/approv/i.test(t)) w.push('approvals'); if (/clinic/i.test(t)) w.push('clinic'); if (/training/i.test(t)) w.push('training'); if (/meeting|mtg/i.test(t) && !w.length) w.push('meeting');
     return w.length ? w.join(' & ') : t.slice(0, 40);
   }
   const isOfficeCal = (calName) => CONFIG.OFFICE_CALENDARS.some((o) => normName(calName).includes(normName(o)));
@@ -1042,7 +1042,7 @@
           // company-wide meetings (e.g. "NO LEADS! Sales Meeting" on an office calendar) back everyone
           const company = dayEvents.filter((e) => e.type === 1 && isOfficeCal(e.cal) && /meeting|mtg|no leads/i.test(e.title));
           // a SCHED OFF this script wrote itself needs a REAL off / sick / meeting note behind it (not customer names, ride-alongs or pairings)
-          const realNote = (ev) => !/paired|pair w|riding|ride[\s-]?along|shadow/i.test(ev.title) && (/\bsick\b/i.test(ev.title) || CONFIG.MEETING_TITLES.test(ev.title) || CONFIG.IGNORE_TITLES.test(ev.title) || CONFIG.OFF_TITLES.test(ev.title) || ev.allDay);
+          const realNote = (ev) => !/paired|pair w|riding|ride[\s-]?along|shadow/i.test(ev.title) && (/\bsick\b/i.test(ev.title) || CONFIG.MEETING_TITLES.test(ev.title) || CONFIG.IGNORE_TITLES.test(ev.title) || CONFIG.OFF_TITLES.test(ev.title) || /\bblock|catch ?up|funeral|birthday|unavailable|time off|off day/i.test(ev.title) || ev.allDay);
           const own = ctx.ownCells && ctx.ownCells.has(addr);
           const backed = [...(own ? offEvents.filter(realNote) : offEvents), ...company].some((ev) => ev.allDay || (ev.sMin <= leadEnd && ev.eMin > leadStart));
           if (backed) return;
