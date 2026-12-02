@@ -1,0 +1,1469 @@
+// ==UserScript==
+// @name         Amos Lead Calendar Check
+// @namespace    amos-exteriors-lead-table
+// @version      1.7.1
+// @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
+// @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
+// @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
+// @author       Andrew Thomas (Mars 2) with Claude
+// @match        https://docs.google.com/spreadsheets/d/*
+// @match        https://my.acculynx.com/*
+// @grant        GM_xmlhttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_addValueChangeListener
+// @grant        GM_removeValueChangeListener
+// @grant        GM_setClipboard
+// @connect      my.acculynx.com
+// @run-at       document-idle
+// @noframes
+// ==/UserScript==
+
+/*
+  HOW IT WORKS (short version)
+  1. Be logged in to AccuLynx in this Chrome. (If the script ever says it cannot reach AccuLynx, open
+     https://my.acculynx.com/calendar in another tab and run again - it will use that tab instead.)
+  2. Open the Lead Table in Google Sheets. A blue "Lead check" button appears bottom-right.
+  3. Click it, type the dates (for example 11/9-11/15, or leave blank for the week tab that is open),
+     and press RUN. Do not click anything in the sheet while it runs.
+  4. It reads the week tab + the AccuLynx calendars, applies the fixes listed below, re-reads the
+     sheet to verify, and shows a report. "Copy report" puts the report on your clipboard.
+  5. "Undo last run" puts every cell it changed back the way it was.
+
+  WHAT IT CHANGES AUTOMATICALLY (same rules as the Lead calendar check skill)
+  - Linked lead whose AccuLynx entry says CXL / cancelled (or that moved to another day): slot cell and
+    its Lead Pool copy turn yellow (a future-day cancel is also listed so you can move it to CANCELS).
+  - "1LG" is corrected to "1L"; cells that hold only spaces are cleared (they break the column B counts).
+  - A SCHED OFF / SO / NOW OFF cell on a future day with no off time behind it in AccuLynx is cleared, so
+    the slot shows as open (the rep is open in AccuLynx). Task cells written as a range ("330-430 ...")
+    are re-timed when AccuLynx differs by 15 minutes or more.
+  - Lead whose AccuLynx start time differs from the sheet: text becomes "<old>> <new> ..." in the slot
+    and the pool copy (all of the original wording is kept).
+  - Pool/slot color mismatches: pool copy yellow when the slot is yellow; pool copy lime when the lead is
+    placed; slot pastel green when a Lead Pool lead is booked on the rep's calendar.
+  - Appointments on a rep's calendar that are missing from the sheet are added, linked to the job:
+    Lead Pool leads = pastel green; rep-booked customer appointments = white; job tasks (sign-ups,
+    adjuster, bebacks, photos, walks...) = dark red with white text. A SCHED OFF / SO / NOW OFF cell
+    (anyone's) is replaced by a real appointment. Other people's text is never overwritten.
+  - Off times and time limits ("Off", "Unavailable after 5", "Fishers by 5", "No leads after 2"...) block
+    the slots a 2-hour lead (+ drive time) could not fit, using the exact AccuLynx wording.
+  - Every customer appointment on the Mars 2 calendar is put in that day's Lead Pool if it is missing
+    (white, linked, in a DO NOT FILL or empty pool cell). A gray-row note with nothing behind it on the
+    rep's AccuLynx calendar is removed - the calendar is the only source.
+  - Managers' empty slots get "paired"; reps with no AccuLynx calendar (Colin) get "SELF GEN".
+  - Letters are black (links blue); white only on dark red cells and Patrick Murphy's blue column. Any white
+    letters elsewhere in the pool/slot rows are corrected. Every cell the script writes gets Arial 9,
+    wrapped, centered and middle-aligned.
+  Everything it cannot decide is listed under LEFT FOR YOU in the report.
+
+  RULES ADDED IN 1.6.0
+  - Yellow and cyan cells are never recolored (except by the rules below); other colors are corrected.
+  - Pastel green on a lead that is not assigned on a rep's AccuLynx calendar goes back to white.
+  - Same link under two reps: a manager's copy becomes "paired w/ <rep>"; otherwise both turn cyan.
+  - "Must Hit", "Can't Miss", "MUST HI" ... always become "CANT MISS". "NEEDS CALLED" is removed; the cell turns cyan.
+  - Light red 2 cells are checked against AccuLynx like any other (only "SELF GEN" is left alone).
+  - Lead Pool: column B under the names = leads still needed for that time row. A pool lead that is already
+    placed under a rep counts once. Row layout, left to right: retail leads (end with a product), the open
+    cells still needed, DO NOT FILL, then insurance leads (end with a last name) at the far right, earliest
+    time on the far right. Recalculated every run.
+
+  SETTINGS you may need to change over time are in the CONFIG block right below.
+*/
+
+(function () {
+  'use strict';
+
+  // =====================================================================================
+  // CONFIG - edit these when reps, managers or spreadsheets change
+  // =====================================================================================
+  const CONFIG = {
+    // Spreadsheets the button should appear on (id -> label). Add new copies here.
+    SPREADSHEETS: {
+      '170b4L23-iIy2D8LH_d2DvcQhulscqtMo6cs7p6byMDY': 'Lead Table 2026 (REAL)',
+      '10Ca7c5tpct4dQ67S5_NPfwkVleX8mM-q5LH9i59icAI': 'Lead Table (training copy)'
+    },
+    // Reps as they appear on the names row (first name) and how they are named in AccuLynx.
+    // nth = which "Pat" (left to right). manager = empty slots become "paired".
+    // noCalendar = empty slots become "SELF GEN".
+    REPS: [
+      { first: 'Brian',   cal: 'Brian Freeman' },
+      { first: 'Cody',    cal: 'Cody Tumey', manager: true },
+      { first: 'Colin',   cal: 'Colin Spaeth', noCalendar: true },
+      { first: 'Dakota',  cal: 'Dakota Douglass' },
+      { first: 'David',   cal: 'David Karandos' },
+      { first: 'Duke',    cal: 'Duke Antonijevic', manager: true },
+      { first: 'Eric',    cal: 'Eric Bugh', manager: true },
+      { first: 'Freddy',  cal: 'Fredrick Contreras' },
+      { first: 'Hunter',  cal: 'Hunter Sroufe' },
+      { first: 'Jeremy',  cal: 'Jeremy Hilton' },
+      { first: 'Leah',    cal: 'Leah Young' },
+      { first: 'Matthew', alias: ['Matt'], cal: 'Matt LLoyd' },
+      { first: 'Nick',    cal: 'Nick Durm', manager: true },
+      { first: 'Pat',     nth: 1, cal: 'Pat Howard' },
+      { first: 'Pat',     nth: 2, cal: 'Pat Serak' },
+      { first: 'Patrick', cal: 'Patrick Murphy' },
+      { first: 'Rob',     cal: 'Robert Yailey' },
+      { first: 'Ryan',    cal: 'Ryan Oldham' },
+      { first: 'Sean',    cal: 'Sean Michael' },
+      { first: 'Seth',    cal: 'Seth Mireles' },
+      { first: 'Zach',    cal: 'Zachary Laffin' }
+    ],
+    // Office calendars where cancelled leads end up (used to recognise CXL).
+    OFFICE_CALENDARS: ['Needs Conf', 'Mars 1', 'Mars 2', 'Mars 3', 'Matt O'],
+    // Calendars whose customer appointments must all appear in the day's Lead Pool.
+    POOL_CALENDARS: ['Mars 2'],
+    // Columns that hold reps, and the CANCELS section.
+    REP_COLS: ['C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W'],
+    // Slot windows (minutes from midnight): first start time and last start time.
+    SLOTS: [
+      { name: 'Morning',   start: 10 * 60,      last: 11 * 60 + 45 },
+      { name: 'Afternoon', start: 12 * 60,      last: 15 * 60 + 15 },
+      { name: 'Evening',   start: 15 * 60 + 30, last: 18 * 60 + 30 }
+    ],
+    LEAD_MIN: 120,   // a lead takes about 2 hours
+    DRIVE_MIN: 30,   // a lead must end this many minutes before a "home by" / "off after" time
+    // Type-1 (note) events that never block anything unless they overlap a slot.
+    IGNORE_TITLES: /^(daily check-?ins?|sales meeting|weekly sales meeting|office meeting|sales clinic)/i,
+    MEETING_TITLES: /\b(meeting|mtg|1:1|one on one|clinic|training|huddle)\b/i,
+    OFF_TITLES: /\b(off|unavailable|vacation|pto|holiday|not working|out of office|no leads|home by|by \d|after \d|day off|night off)\b/i,
+    // Job tasks (type-1 events tied to a job) that are not worth a cell.
+    TRIVIAL_TASKS: /\b(text|call|follow ?up|check.?in|paired|1:1)\b/i,
+    MAX_ROW: 100
+  };
+
+  // =====================================================================================
+  // Small utilities
+  // =====================================================================================
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const normName = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const clean = (s) => String(s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  const isoDate = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  const addDays = (d, n) => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() + n); return x; };
+  const todayIso = () => isoDate(new Date());
+  const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+  function colLetter(i) { let s = ''; i += 1; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; }
+  function colIndex(letters) { let n = 0; for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64); return n - 1; }
+  function splitAddr(addr) { const m = addr.match(/^([A-Z]+)(\d+)$/); return { col: m[1], row: +m[2] }; }
+  // "*Cody Tumey 46237" -> "Cody"  (the names row holds name + home town; the * marks a manager)
+  const firstWord = (s) => (clean(s).replace(/\*/g, '').trim().split(' ')[0] || '');
+
+  // Office time formats: leads "1000" "200" "1230"; tasks "10-12" "1230-1" "4-530"
+  function fmtLead(min) { const h = (Math.floor(min / 60) % 12) || 12; return `${h}${pad2(min % 60)}`; }
+  function fmtTask(min) { const h = (Math.floor(min / 60) % 12) || 12; const mm = min % 60; return mm ? `${h}${pad2(mm)}` : `${h}`; }
+  function fmtClock(min) { const h = (Math.floor(min / 60) % 12) || 12; return `${h}:${pad2(min % 60)}${min >= 720 ? 'p' : 'a'}`; }
+
+  // "200" -> 14:00, "1000" -> 10:00, "900" -> 9:00, "1230" -> 12:30, "530" -> 17:30
+  function leadTokenToMin(tok) {
+    if (!/^\d{3,4}$/.test(tok)) return null;
+    let h = +tok.slice(0, tok.length - 2); const mm = +tok.slice(-2);
+    if (mm > 59) return null;
+    if (h >= 1 && h <= 7) h += 12;
+    return h * 60 + mm;
+  }
+  // "330" -> 15:30, "10" -> 10:00, "1230" -> 12:30, "4" -> 16:00 (hours 1-7 are afternoon)
+  function rangeTokToMin(tok) {
+    if (!/^\d{1,4}$/.test(tok)) return null;
+    let h, mm;
+    if (tok.length <= 2) { h = +tok; mm = 0; } else { h = +tok.slice(0, tok.length - 2); mm = +tok.slice(-2); }
+    if (mm > 59 || h > 12 || h < 1) return null;
+    if (h >= 1 && h <= 7) h += 12;
+    return h * 60 + mm;
+  }
+  function cellLeadStart(text) {
+    const t = clean(text);
+    let m = t.match(/^(\d{3,4})>\s*(\d{3,4})\b/); // "200> 1230 ..." -> use the new time
+    if (m) return { tok: m[2], min: leadTokenToMin(m[2]), moved: true };
+    m = t.match(/^(\d{3,4})(?=\s)/);
+    if (m) return { tok: m[1], min: leadTokenToMin(m[1]), moved: false };
+    return null;
+  }
+
+  // Google Sheets default palette: hex -> swatch name (used to restore colors on Undo)
+  const PALETTE = (() => {
+    const names = ['red berry', 'red', 'orange', 'yellow', 'green', 'cyan', 'cornflower blue', 'blue', 'purple', 'magenta'];
+    const rows = {
+      '': ['#980000', '#ff0000', '#ff9900', '#ffff00', '#00ff00', '#00ffff', '#4a86e8', '#0000ff', '#9900ff', '#ff00ff'],
+      'light 3': ['#e6b8af', '#f4cccc', '#fce5cd', '#fff2cc', '#d9ead3', '#d0e0e3', '#c9daf8', '#cfe2f3', '#d9d2e9', '#ead1dc'],
+      'light 2': ['#dd7e6b', '#ea9999', '#f9cb9c', '#ffe599', '#b6d7a8', '#a2c4c9', '#a4c2f4', '#9fc5e8', '#b4a7d6', '#d5a6bd'],
+      'light 1': ['#cc4125', '#e06666', '#f6b26b', '#ffd966', '#93c47d', '#76a5af', '#6d9eeb', '#6fa8dc', '#8e7cc3', '#c27ba0'],
+      'dark 1': ['#a61c00', '#cc0000', '#e69138', '#f1c232', '#6aa84f', '#45818e', '#3c78d8', '#3d85c6', '#674ea7', '#a64d79'],
+      'dark 2': ['#85200c', '#990000', '#b45f06', '#bf9000', '#38761d', '#134f5c', '#1155cc', '#0b5394', '#351c75', '#741b47'],
+      'dark 3': ['#5b0f00', '#660000', '#783f04', '#7f6000', '#274e13', '#0c343d', '#1c4587', '#073763', '#20124d', '#4c1130']
+    };
+    const map = {
+      '#000000': 'black', '#434343': 'dark gray 4', '#666666': 'dark gray 3', '#999999': 'dark gray 2', '#b7b7b7': 'dark gray 1',
+      '#cccccc': 'gray', '#d9d9d9': 'light gray 1', '#efefef': 'light gray 2', '#f3f3f3': 'light gray 3', '#ffffff': 'white'
+    };
+    for (const [suffix, hexes] of Object.entries(rows)) {
+      hexes.forEach((hx, i) => {
+        if (!suffix) { map[hx] = names[i]; return; }
+        const [tone, num] = suffix.split(' ');
+        map[hx] = `${tone} ${names[i]} ${num}`;
+      });
+    }
+    return map;
+  })();
+  const COLORS = {
+    LIME: '#00ff00', GREEN: '#d9ead3', YELLOW: '#ffff00', RED2: '#ea9999', RED1: '#e06666', CYAN: '#00ffff',
+    LINK: '#1155cc', WHITE: '#ffffff', GRAY_TEXT: '#b7b7b7'
+  };
+  const SWATCH = { LIME: 'green', GREEN: 'light green 3', YELLOW: 'yellow', RED2: 'light red 2', RED1: 'light red 1', WHITE: 'white', LINK: 'black', BLACK: 'black' };
+  function normHex(c) {
+    if (!c) return '';
+    c = String(c).trim().toLowerCase();
+    const m = c.match(/^#([0-9a-f]{3})$/);
+    if (m) c = '#' + m[1].split('').map((x) => x + x).join('');
+    const rgb = c.match(/^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/);
+    if (rgb) c = '#' + [rgb[1], rgb[2], rgb[3]].map((n) => pad2((+n).toString(16))).join('');
+    return c === '#fff' ? '#ffffff' : c;
+  }
+  const isWhiteBg = (hex) => !hex || hex === '#ffffff';
+
+  // =====================================================================================
+  // PART 1 - AccuLynx side: cache calendars + answer relay requests from the sheet tab
+  // =====================================================================================
+  if (location.hostname === 'my.acculynx.com') {
+    const scrapeCalendars = () => {
+      const found = {};
+      document.querySelectorAll('[class*="calendar-"]').forEach((el) => {
+        const m = (el.className || '').match(/calendar-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+        if (!m) return;
+        const name = clean(el.textContent).slice(0, 60);
+        if (name && !found[m[1]]) found[m[1]] = name;
+      });
+      return Object.entries(found).map(([id, name]) => ({ id, name }));
+    };
+    const toast = (msg, color) => {
+      const d = document.createElement('div');
+      d.textContent = msg;
+      d.style.cssText = `position:fixed;bottom:16px;right:16px;z-index:2147483647;background:${color || '#1e7e34'};color:#fff;padding:8px 12px;border-radius:6px;font:13px/1.3 Arial,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.3)`;
+      document.body.appendChild(d);
+      setTimeout(() => d.remove(), 4000);
+    };
+    // Calendar list straight from the AccuLynx API (falls back to reading the page)
+    const apiCalendars = async () => {
+      try {
+        const r = await fetch('/api/v4/calendars', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+        if (!r.ok) return [];
+        const arr = await r.json();
+        return (Array.isArray(arr) ? arr : []).map((c) => ({ id: c.CalendarId || c.Id || c.id, name: clean(c.Name || c.name) })).filter((c) => c.id && c.name);
+      } catch (e) { return []; }
+    };
+    (async () => {
+      let cals = await apiCalendars();
+      if (cals.length < 5) { await new Promise((r) => setTimeout(r, 6000)); cals = scrapeCalendars(); }
+      if (cals.length >= 5) {
+        GM_setValue('lcc_calendars', { ts: Date.now(), list: cals });
+        toast(`Lead check: ${cals.length} calendars saved`);
+      }
+    })();
+
+    // Relay: the sheet tab asks, this tab answers with a same-origin fetch.
+    GM_addValueChangeListener('lcc_request', async (name, oldV, req) => {
+      if (!req || !req.id || Date.now() - (req.ts || 0) > 60000) return;
+      try {
+        if (req.type === 'calendars') {
+          let cals = await apiCalendars();
+          if (cals.length < 5) cals = scrapeCalendars();
+          if (cals.length) GM_setValue('lcc_calendars', { ts: Date.now(), list: cals });
+          GM_setValue('lcc_response', { id: req.id, ok: true, data: cals });
+        } else if (req.type === 'search') {
+          const r = await fetch('/api/v4/appointments/search', {
+            method: 'POST', credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify(req.payload)
+          });
+          const text = await r.text();
+          GM_setValue('lcc_response', { id: req.id, ok: r.ok, status: r.status, data: text.slice(0, 5000000) });
+        }
+      } catch (e) {
+        GM_setValue('lcc_response', { id: req.id, ok: false, error: String(e) });
+      }
+    });
+    return; // nothing else to do on AccuLynx pages
+  }
+
+  // =====================================================================================
+  // PART 2 - Google Sheets side
+  // =====================================================================================
+  const ssidMatch = location.pathname.match(/\/spreadsheets\/d\/([^/]+)/);
+  const SSID = ssidMatch ? ssidMatch[1] : null;
+  if (!SSID || !CONFIG.SPREADSHEETS[SSID]) return; // not one of our Lead Tables
+
+  // ---------- AccuLynx data access ----------
+  function gmRequest(opts) {
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest(Object.assign({
+        timeout: 40000,
+        onload: (r) => resolve(r),
+        onerror: () => reject(new Error('network error')),
+        ontimeout: () => reject(new Error('timeout'))
+      }, opts));
+    });
+  }
+  function relay(type, payload) {
+    return new Promise((resolve, reject) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      let lid = null;
+      const timer = setTimeout(() => { if (lid !== null) GM_removeValueChangeListener(lid); reject(new Error('No answer from an open AccuLynx tab')); }, 30000);
+      lid = GM_addValueChangeListener('lcc_response', (n, o, v) => {
+        if (!v || v.id !== id) return;
+        clearTimeout(timer); GM_removeValueChangeListener(lid); resolve(v);
+      });
+      GM_setValue('lcc_request', { id, type, payload, ts: Date.now() });
+    });
+  }
+  async function getCalendars(log) {
+    // 1) ask the AccuLynx API directly (uses the browser's AccuLynx login)
+    try {
+      const r = await gmRequest({ method: 'GET', url: 'https://my.acculynx.com/api/v4/calendars', headers: { Accept: 'application/json' } });
+      if (r.status >= 200 && r.status < 300 && /^\s*\[/.test(r.responseText || '')) {
+        const list = JSON.parse(r.responseText).map((c) => ({ id: c.CalendarId || c.Id || c.id, name: clean(c.Name || c.name) })).filter((c) => c.id && c.name);
+        if (list.length >= 5) { GM_setValue('lcc_calendars', { ts: Date.now(), list }); return list; }
+      } else log(`Direct calendar list call returned ${r.status}.`);
+    } catch (e) { log(`Direct calendar list call failed (${e.message}).`); }
+    // 2) the copy saved by the AccuLynx tab
+    const cached = GM_getValue('lcc_calendars', null);
+    if (cached && cached.list && cached.list.length >= 5) { log('Using the saved calendar list.'); return cached.list; }
+    // 3) ask an open AccuLynx tab
+    log('Asking an open AccuLynx tab for the calendar list...');
+    try {
+      const resp = await relay('calendars');
+      if (resp.ok && resp.data && resp.data.length) return resp.data;
+    } catch (e) { /* fall through */ }
+    throw new Error('I could not get the AccuLynx calendar list. Log in to AccuLynx, open https://my.acculynx.com/calendar in another tab, then run again.');
+  }
+  async function fetchAppointments(calIds, startDate, endDateExclusive, log) {
+    const body = {
+      CalendarIds: calIds, EventTypes: [1, 2],
+      DateRange: {
+        Start: `${startDate.getFullYear()}/${pad2(startDate.getMonth() + 1)}/${pad2(startDate.getDate())} 00:00:00`,
+        End: `${endDateExclusive.getFullYear()}/${pad2(endDateExclusive.getMonth() + 1)}/${pad2(endDateExclusive.getDate())} 00:00:00`
+      },
+      Filters: []
+    };
+    // 1) direct call with the browser's AccuLynx cookies
+    try {
+      const r = await gmRequest({
+        method: 'POST', url: 'https://my.acculynx.com/api/v4/appointments/search',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        data: JSON.stringify(body)
+      });
+      const txt = r.responseText || '';
+      if (r.status >= 200 && r.status < 300 && /^\s*[\[{]/.test(txt)) return JSON.parse(txt);
+      log(`Direct AccuLynx call returned ${r.status}; trying the AccuLynx tab instead...`);
+    } catch (e) {
+      log(`Direct AccuLynx call failed (${e.message}); trying the AccuLynx tab instead...`);
+    }
+    // 2) relay through an open AccuLynx tab
+    const resp = await relay('search', body);
+    if (!resp.ok) throw new Error(`AccuLynx search failed (${resp.status || resp.error || 'unknown'}). Make sure you are logged in to AccuLynx and the calendar page is open.`);
+    return JSON.parse(resp.data);
+  }
+  function parseLocal(v) {
+    if (!v) return null;
+    if (typeof v === 'object') v = v.Local || v.local || v.DateTime || v.Value || '';
+    v = String(v);
+    let m = v.match(/(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+    if (m) return { date: `${m[1]}-${m[2]}-${m[3]}`, min: +m[4] * 60 + +m[5] };
+    m = v.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2})(?::\d{2})?\s*([AP]M)?/i);
+    if (m) {
+      let h = +m[4]; const ap = (m[6] || '').toUpperCase();
+      if (ap === 'PM' && h < 12) h += 12; if (ap === 'AM' && h === 12) h = 0;
+      return { date: `${m[3]}-${pad2(+m[1])}-${pad2(+m[2])}`, min: h * 60 + +m[5] };
+    }
+    m = v.match(/\/Date\((\d+)/);
+    if (m) { const d = new Date(+m[1]); return { date: isoDate(d), min: d.getHours() * 60 + d.getMinutes() }; }
+    return null;
+  }
+  // AccuLynx puts the address on the occurrence as text: "1952 West Maple Court, \nCrawfordsville, IN, 47933"
+  function addressParts(e, o) {
+    let city = '', zip = '';
+    const a = (o && (o.Address || o.address)) || e.Address || e.address || (e.Meta && (e.Meta.jobAddress || e.Meta.address || e.Meta.Address)) || null;
+    if (a && typeof a === 'object') {
+      city = a.City || a.city || a.CityName || '';
+      zip = a.Zip || a.ZipCode || a.PostalCode || a.zip || a.postalCode || '';
+    } else if (typeof a === 'string') {
+      const zs = a.match(/\b\d{5}(?=(?:-\d{4})?\s*$)/) || (a.match(/\b\d{5}\b/g) || []).slice(-1); if (zs && zs.length) zip = String(zs[0]); // the zip is the LAST 5-digit number
+      const c = a.match(/,\s*([A-Za-z .'-]+?)\s*,?\s*IN\b/i) || a.match(/,\s*([A-Za-z .'-]+),\s*[A-Z]{2}\b/); if (c) city = c[1];
+    }
+    return { city: clean(city), zip: clean(zip) };
+  }
+  // "Attendees" on an AccuLynx appointment = everyone who will be at it. Pull their names out of whatever
+  // field AccuLynx uses (Attendees / Users / Assignees / Participants ...).
+  function attendeeNames(e) {
+    const names = new Set();
+    const nameOf = (a) => {
+      if (!a) return '';
+      if (typeof a === 'string') return a;
+      const full = a.FullName || a.fullName || a.DisplayName || a.displayName || a.Name || a.name || a.UserName || a.userName ||
+        [a.FirstName || a.firstName, a.LastName || a.lastName].filter(Boolean).join(' ');
+      return full || (a.User ? nameOf(a.User) : '') || (a.Calendar ? nameOf(a.Calendar) : '');
+    };
+    Object.keys(e || {}).forEach((k) => {
+      if (!/attend|participant|assignee|invitee|^users$|guests/i.test(k)) return;
+      const v = e[k]; (Array.isArray(v) ? v : [v]).forEach((a) => { const n = clean(nameOf(a)); if (n) names.add(n); });
+    });
+    return [...names];
+  }
+  // match an attendee name to a rep calendar ("Cody Tumey" -> "Cody Tumey Calendar")
+  function calendarForPerson(name, calendars) {
+    const n = normName(name); if (!n) return null;
+    const parts = n.split(' ');
+    return (calendars || []).find((c) => normName(c.name) === n) ||
+           (calendars || []).find((c) => normName(c.name).includes(n)) ||
+           (parts.length > 1 ? (calendars || []).find((c) => { const cn = normName(c.name); return cn.startsWith(parts[0]) && cn.includes(parts[parts.length - 1]); }) : null) || null;
+  }
+  function normalizeEvents(raw, calendars) {
+    let list = raw;
+    if (!Array.isArray(list)) {
+      list = raw.Appointments || raw.Items || raw.Results || raw.Data || raw.Events || Object.values(raw).find(Array.isArray) || [];
+    }
+    const out = []; const seen = new Set();
+    for (const e of list) {
+      const cal = clean((e.Calendar && (e.Calendar.Name || e.Calendar.name)) || e.CalendarName || '');
+      const occs = (e.Occurrences && e.Occurrences.length) ? e.Occurrences : [{ Start: e.Start, End: e.End, AllDay: e.IsAllDay }];
+      for (const o of occs) {
+        const s = parseLocal(o.Start); const en = parseLocal(o.End);
+        if (!s) continue;
+        const key = [cal, e.ReferenceId, s.date, s.min, e.Title].join('|');
+        if (seen.has(key)) continue; seen.add(key);
+        const { city, zip } = addressParts(e, o);
+        const allDay = !!(o.AllDay || o.IsAllDay || e.IsAllDay) || (s.min === 0 && en && en.min === 0 && en.date !== s.date);
+        out.push({
+          cal, calN: normName(cal), title: clean(e.Title || ''), type: +(e.EventType || 0),
+          job: clean((e.Meta && (e.Meta.jobName || e.Meta.JobName)) || e.JobName || ''),
+          ref: String(e.ReferenceId || e.JobId || ''), date: s.date, sMin: s.min,
+          eMin: en && en.date === s.date ? en.min : (allDay ? 24 * 60 : s.min + 60), city, zip, allDay,
+          outcome: clean(o.Outcome && (o.Outcome.Name || o.Outcome.name) || '')
+        });
+        // Paired appointment: the same appointment also counts on every attendee's own calendar.
+        const base = out[out.length - 1];
+        attendeeNames(e).forEach((nm) => {
+          const c = calendarForPerson(nm, calendars);
+          if (!c || normName(c.name) === base.calN) return;
+          const k2 = [c.name, e.ReferenceId, s.date, s.min, e.Title].join('|');
+          if (seen.has(k2)) return; seen.add(k2);
+          out.push(Object.assign({}, base, { cal: c.name, calN: normName(c.name), attendeeOf: base.cal }));
+        });
+      }
+    }
+    return out;
+  }
+
+  // ---------- Sheet reading (htmlview export of the tab) ----------
+  async function readSheet(gid) {
+    const url = `/spreadsheets/d/${SSID}/htmlview/sheet?headers=true&gid=${gid}&_=${Date.now()}`;
+    const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+    const html = await r.text();
+    if (!/<table/i.test(html)) throw new Error('Could not read the sheet (htmlview returned no table). Try reloading the page.');
+    return parseHtmlView(html);
+  }
+  // Plain-text parser (no DOMParser / innerHTML: Google Sheets enforces Trusted Types)
+  function decodeEntities(s) {
+    return String(s || '')
+      .replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&#(\d+);/g, (m, n) => String.fromCharCode(+n));
+  }
+  function parseHtmlView(html) {
+    const styles = {};
+    html.replace(/\.(s\d+)\s*\{([^}]*)\}/g, (m, cls, body) => {
+      const bg = (body.match(/background-color:\s*([^;]+)/i) || [])[1];
+      const fg = (body.match(/(?:^|;)\s*color:\s*([^;]+)/i) || [])[1];
+      styles[cls] = { bg: normHex(bg), fg: normHex(fg) };
+      return m;
+    });
+    // Visible columns, in order, from the header row (hidden columns such as A are not in the export)
+    const vis = [];
+    const headEnd = html.indexOf('</thead>');
+    (headEnd > 0 ? html.slice(0, headEnd) : '').replace(/<th\b[^>]*id="[^"]*C(\d+)"[^>]*>/gi, (m, n) => { vis.push(+n); return m; });
+    const letterAt = (pos) => colLetter(vis.length ? (vis[pos] !== undefined ? vis[pos] : vis[vis.length - 1] + (pos - vis.length + 1)) : pos);
+    const cells = {}; const occ = {};
+    const rows = html.split(/<tr\b/i).slice(1);
+    for (const tr of rows) {
+      const thM = tr.match(/<th\b[^>]*>([\s\S]*?)<\/th>/i);
+      if (!thM) continue;
+      const rn = parseInt(decodeEntities(thM[1]).trim(), 10);
+      if (!rn || rn > CONFIG.MAX_ROW) continue;
+      let pos = 0;
+      const tdRe = /<td\b([^>]*)>([\s\S]*?)<\/td>/gi;
+      let t;
+      while ((t = tdRe.exec(tr))) {
+        const attrs = t[1], inner = t[2];
+        if (/freezebar/i.test(attrs)) continue;
+        while (occ[`${rn}:${pos}`]) pos += 1;
+        const cs = +((attrs.match(/colspan="?(\d+)/i) || [])[1] || 1), rs = +((attrs.match(/rowspan="?(\d+)/i) || [])[1] || 1);
+        for (let r = 0; r < rs; r += 1) for (let c = 0; c < cs; c += 1) occ[`${rn + r}:${pos + c}`] = 1;
+        const cls = ((attrs.match(/class="([^"]*)"/i) || [])[1] || '').match(/\bs\d+\b/);
+        const st = (cls && styles[cls[0]]) || { bg: '', fg: '' };
+        let ln = '';
+        const a = inner.match(/<a\b[^>]*href="([^"]*)"/i);
+        if (a) {
+          ln = decodeEntities(a[1]);
+          const q = ln.match(/[?&]q=([^&]+)/); if (/google\.com\/url/.test(ln) && q) ln = decodeURIComponent(q[1]);
+        }
+        const raw = decodeEntities(inner);
+        cells[`${letterAt(pos)}${rn}`] = { raw, t: clean(raw), bg: st.bg, fg: st.fg, ln };
+        pos += cs;
+      }
+    }
+    return cells;
+  }
+  const jobIdOf = (ln) => ((ln || '').match(/\/jobs\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i) || [])[1] || '';
+  const jobUrl = (id) => `https://my.acculynx.com/jobs/${id}`;
+
+  // ---------- Week / tab helpers ----------
+  function parseMD(tok, defaultYear) {
+    const m = tok.match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/);
+    if (!m) return null;
+    let y = m[3] ? +m[3] : defaultYear; if (y < 100) y += 2000;
+    return new Date(y, +m[1] - 1, +m[2]);
+  }
+  function mondayOf(d) { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); const dow = (x.getDay() + 6) % 7; x.setDate(x.getDate() - dow); return x; }
+  function tabNameFor(monday) {
+    const sun = addDays(monday, 6);
+    const f = (d) => `${d.getMonth() + 1}.${d.getDate()}.${String(d.getFullYear()).slice(-2)}`;
+    return `${f(monday)}-${f(sun)}`;
+  }
+  function tabElements() { return Array.from(document.querySelectorAll('.docs-sheet-tab')); }
+  function tabNameOf(el) { const n = el.querySelector('.docs-sheet-tab-name'); return clean(n ? n.textContent : el.textContent); }
+  function activeTabName() { const a = document.querySelector('.docs-sheet-active-tab'); return a ? tabNameOf(a) : ''; }
+  function weekFromTabName(name) {
+    const m = name.match(/(\d{1,2})\.(\d{1,2})\.(\d{2})-/);
+    if (!m) return null;
+    return new Date(2000 + +m[3], +m[1] - 1, +m[2]);
+  }
+  function parseDateInput(text) {
+    const t = clean(text).toLowerCase();
+    const now = new Date();
+    if (!t) {
+      const wk = weekFromTabName(activeTabName());
+      if (wk) return { start: wk, end: addDays(wk, 6), note: `the open tab (${tabNameFor(wk)})` };
+      const nm = addDays(mondayOf(now), 7); return { start: nm, end: addDays(nm, 6), note: 'next week' };
+    }
+    if (/next week/.test(t)) { const nm = addDays(mondayOf(now), 7); return { start: nm, end: addDays(nm, 6), note: 'next week' }; }
+    if (/this week/.test(t)) { const tm = mondayOf(now); return { start: tm, end: addDays(tm, 6), note: 'this week' }; }
+    const toks = t.match(/\d{1,2}\/\d{1,2}(?:\/\d{2,4})?/g) || [];
+    if (!toks.length) throw new Error(`I could not read the dates "${text}". Use something like 11/9-11/15.`);
+    const start = parseMD(toks[0], now.getFullYear());
+    const end = toks[1] ? parseMD(toks[1], start.getFullYear()) : start;
+    if (end < start) throw new Error('The end date is before the start date.');
+    return { start, end, note: toks.join(' to ') };
+  }
+
+  // ---------- Sheet writing primitives (synthetic UI events) ----------
+  const UI = {
+    nameBox: () => document.querySelector('#t-name-box'),
+    editor: () => document.getElementById('waffle-rich-text-editor'),
+    grid: () => document.querySelector('.grid-scrollable-wrapper') || document.querySelector('.grid-container'),
+    fillBtn: () => document.getElementById('t-cell-color'),
+    textBtn: () => document.getElementById('t-text-color')
+  };
+  function mouseSeq(el, x, y) {
+    const o = { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: 1 };
+    el.dispatchEvent(new MouseEvent('mousedown', o));
+    el.dispatchEvent(new MouseEvent('mouseup', Object.assign({}, o, { buttons: 0 })));
+    el.dispatchEvent(new MouseEvent('click', Object.assign({}, o, { buttons: 0 })));
+  }
+  function clickEl(el, dx) { const r = el.getBoundingClientRect(); mouseSeq(el, r.x + (dx === undefined ? r.width / 2 : dx), r.y + r.height / 2); }
+  function paletteCell(name) {
+    const pals = Array.from(document.querySelectorAll('.docs-material-colorpalette')).filter((e) => e.offsetParent !== null);
+    const cells = pals.flatMap((p) => Array.from(p.querySelectorAll('.docs-material-colorpalette-cell')));
+    return cells.find((c) => (c.getAttribute('title') || c.getAttribute('aria-label') || '').toLowerCase() === name.toLowerCase()) || null;
+  }
+  function menuItem(text) {
+    return Array.from(document.querySelectorAll('.goog-menu .goog-menuitem'))
+      .find((m) => m.offsetParent !== null && clean(m.textContent).toLowerCase().indexOf(text.toLowerCase()) === 0) || null;
+  }
+  async function switchToTab(name) {
+    if (activeTabName().includes(name)) return;
+    const el = tabElements().find((t) => tabNameOf(t).includes(name));
+    if (!el) throw new Error(`There is no tab named ${name} in this spreadsheet.`);
+    clickEl(el.querySelector('.docs-sheet-tab-name') || el);
+    await sleep(1800);
+    if (!activeTabName().includes(name)) throw new Error(`Could not switch to tab ${name}. Click it yourself and run again.`);
+  }
+  function currentGid() { const m = location.hash.match(/gid=(\d+)/); return m ? m[1] : null; }
+  async function goTo(addr) {
+    const nb = UI.nameBox();
+    if (!nb) throw new Error('Name box not found - is the sheet fully loaded?');
+    nb.focus(); nb.value = addr;
+    nb.dispatchEvent(new Event('input', { bubbles: true }));
+    const k = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true };
+    nb.dispatchEvent(new KeyboardEvent('keydown', k));
+    nb.dispatchEvent(new KeyboardEvent('keyup', k));
+    await sleep(650);
+    if (!addr.includes(':') && nb.value.toUpperCase() !== addr) throw new Error(`Could not select cell ${addr} (name box shows ${nb.value}).`);
+  }
+  let overlayEl = null; let panelEl = null; let stopRequested = false;
+  const checkStop = () => { if (stopRequested) throw new Error('Stopped by you (STOP button).'); };
+  function commitClick() {
+    const g = UI.grid(); const r = g.getBoundingClientRect(); const ed = UI.editor().getBoundingClientRect();
+    const pts = [[0.5, 0.5], [0.3, 0.7], [0.7, 0.35], [0.25, 0.4], [0.6, 0.6]];
+    if (overlayEl) overlayEl.style.pointerEvents = 'none';
+    try {
+      for (const [fx, fy] of pts) {
+        const x = r.x + r.width * fx, y = r.y + r.height * fy;
+        if (x >= ed.left - 6 && x <= ed.right + 6 && y >= ed.top - 6 && y <= ed.bottom + 6) continue;
+        const el = document.elementFromPoint(x, y);
+        if (!el || (panelEl && panelEl.contains(el)) || (overlayEl && overlayEl.contains(el))) continue;
+        mouseSeq(el, x, y);
+        return;
+      }
+      mouseSeq(g, r.x + r.width / 2, r.y + r.height / 2);
+    } finally { if (overlayEl) overlayEl.style.pointerEvents = 'auto'; }
+  }
+  async function writeText(addr, text) {
+    await goTo(addr);
+    const ed = UI.editor(); ed.focus();
+    const kd = { key: 'a', code: 'KeyA', keyCode: 65, which: 65, bubbles: true, cancelable: true };
+    ed.dispatchEvent(new KeyboardEvent('keydown', kd));
+    ed.dispatchEvent(new KeyboardEvent('keypress', Object.assign({}, kd, { charCode: 97 })));
+    document.execCommand('selectAll', false, null);
+    if (text === '') document.execCommand('delete', false, null); else document.execCommand('insertText', false, text);
+    ed.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+    ed.dispatchEvent(new KeyboardEvent('keyup', kd));
+    await sleep(400);
+    const inEdit = ed.getBoundingClientRect().y > -5000;
+    commitClick();
+    await sleep(650);
+    if (!inEdit) throw new Error(`Edit mode did not open for ${addr}.`);
+  }
+  // Text color rule: black everywhere, white only on dark red (#e06666) or Patrick Murphy's blue (#0000ff); links blue.
+  const PATRICK_BLUE = '#0000ff';
+  const GRAY_DNF = '#b7b7b7'; // DO NOT FILL gray text stays
+  function textColorFor(bgHex, linked) {
+    if (bgHex === COLORS.RED1 || bgHex === PATRICK_BLUE) return SWATCH.WHITE;
+    return SWATCH.BLACK; // links too - letters are only ever black or white
+  }
+  function visibleMenuItems() {
+    const pops = Array.from(document.querySelectorAll('.goog-menu, [role="menu"], [role="listbox"], .docs-toolbar-popup, .goog-popup'))
+      .filter((e) => e.offsetParent !== null && e.getBoundingClientRect().top > 40);
+    return pops.flatMap((p) => Array.from(p.querySelectorAll('.goog-menuitem, [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="button"]')))
+      .filter((m) => m.offsetParent !== null);
+  }
+  function menuItemByLabel(labels) {
+    const want = labels.map((l) => l.toLowerCase());
+    const items = visibleMenuItems();
+    const hit = items.find((m) => { const a = (m.getAttribute('aria-label') || '').toLowerCase().trim(); return want.some((w) => a === w || a.startsWith(w + ' ') || a.startsWith(w + ',')); }) ||
+           items.find((m) => want.includes(clean(m.textContent).toLowerCase()));
+    if (hit) return hit;
+    // wrap / align pop-ups are rows of icons: <div class="docs-common-icon" aria-label="Wrap">
+    const icon = Array.from(document.querySelectorAll('.docs-common-icon[aria-label]'))
+      .find((e) => e.offsetParent !== null && e.getBoundingClientRect().top > 95 && want.includes(e.getAttribute('aria-label').toLowerCase().trim()));
+    return icon ? (icon.closest('[role="button"], .goog-toolbar-button, .goog-flat-button, .goog-inline-block') || icon.parentElement || icon) : null;
+  }
+  // Open a toolbar menu button and pick an item (used for wrap / align / font).
+  async function pickFromToolbar(buttonId, labels) {
+    const btn = document.getElementById(buttonId);
+    if (!btn) throw new Error(`Toolbar button ${buttonId} not found`);
+    clickEl(btn); await sleep(600);
+    let item = menuItemByLabel(labels);
+    if (!item) { await sleep(600); item = menuItemByLabel(labels); }
+    if (!item) { clickEl(btn); await sleep(200); throw new Error(`Menu item ${labels[0]} not found under ${buttonId}`); }
+    clickEl(item); await sleep(450);
+  }
+  // Arial, size 9, wrap, centered, middle - applied to every cell the script writes text into.
+  async function applyBaseFormat(addr, log) {
+    const steps = [
+      ['font Arial', () => pickFromToolbar('docs-font-family', ['Arial'])],
+      ['size 9', async () => {
+        const input = document.querySelector('#fontSizeSelect input');
+        if (!input) throw new Error('font size box not found');
+        input.focus(); input.value = '9';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        const k = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true };
+        input.dispatchEvent(new KeyboardEvent('keydown', k)); input.dispatchEvent(new KeyboardEvent('keyup', k));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        await sleep(400);
+      }],
+      ['wrap', () => pickFromToolbar('t-textwrap', ['Wrap'])],
+      ['center', () => pickFromToolbar('t-align', ['Center'])],
+      ['middle', () => pickFromToolbar('t-valign', ['Middle'])]
+    ];
+    const failed = [];
+    for (const [name, fn] of steps) {
+      try { await goTo(addr); await fn(); } catch (e) { failed.push(name); }
+    }
+    if (failed.length && log) log(`  (format) ${addr}: could not set ${failed.join(', ')}`);
+    return failed;
+  }
+  async function setColor(addr, which, name) {
+    await goTo(addr);
+    const btn = which === 'fill' ? UI.fillBtn() : UI.textBtn();
+    if (!btn) throw new Error('Color button not found on the toolbar.');
+    clickEl(btn); await sleep(500);
+    let target = name === 'reset' ? menuItem('Reset') : paletteCell(name);
+    if (!target) { await sleep(600); target = name === 'reset' ? menuItem('Reset') : paletteCell(name); } // palette can be slow to open
+    if (!target) { clickEl(btn); await sleep(300); throw new Error(`Color "${name}" not found in the palette.`); }
+    clickEl(target); await sleep(450);
+  }
+
+  // =====================================================================================
+  // The comparison + plan
+  // =====================================================================================
+  function buildBlocks(cells, monday) {
+    const blocks = [];
+    const firsts = new Set(); CONFIG.REPS.forEach((r) => { firsts.add(r.first.toLowerCase()); (r.alias || []).forEach((a) => firsts.add(a.toLowerCase())); });
+    for (let r = 3; r <= CONFIG.MAX_ROW; r += 1) {
+      let hits = 0;
+      CONFIG.REP_COLS.forEach((c) => { const t = firstWord((cells[`${c}${r}`] || {}).t).toLowerCase(); if (t && firsts.has(t)) hits += 1; });
+      if (hits >= 8) {
+        blocks.push({ names: r, header: r - 2, flags: r - 1, slots: [r + 1, r + 2, r + 3], note: r + 4, pool: [r - 5, r - 4, r - 3] });
+        r += 6;
+      }
+    }
+    blocks.forEach((b, i) => { b.date = addDays(monday, i); b.iso = isoDate(b.date); b.label = `${DOW[b.date.getDay()]} ${b.date.getMonth() + 1}/${b.date.getDate()}`; });
+    return blocks;
+  }
+  function buildReps(cells, block, calendars) {
+    const reps = []; const patCount = { };
+    CONFIG.REP_COLS.forEach((col) => {
+      const raw = clean((cells[`${col}${block.names}`] || {}).t);   // e.g. "*Cody Tumey 46237" or "Brian Freeman Fishers"
+      const name = firstWord(raw);
+      const star = raw.includes('*');
+      const low = name.toLowerCase();
+      const matches = CONFIG.REPS.filter((r) => r.first.toLowerCase() === low || (r.alias || []).some((a) => a.toLowerCase() === low));
+      let cfg = null;
+      if (matches.length === 1) cfg = matches[0];
+      else if (matches.length > 1) { patCount[low] = (patCount[low] || 0) + 1; cfg = matches.find((m) => m.nth === patCount[low]) || matches[0]; }
+      let cal = null;
+      if (cfg && !cfg.noCalendar) {
+        const want = normName(cfg.cal);
+        cal = calendars.find((c) => normName(c.name).includes(want)) ||
+              calendars.find((c) => { const n = normName(c.name); return n.startsWith(want.split(' ')[0]) && n.includes(want.split(' ').slice(-1)[0]); }) || null;
+      }
+      reps.push({ col, name: name || col, star, cfg, manager: star || !!(cfg && cfg.manager), noCal: !!(cfg && cfg.noCalendar), cal, calN: cal ? normName(cal.name) : null });
+    });
+    return reps;
+  }
+  const isOfficeCal = (calName) => CONFIG.OFFICE_CALENDARS.some((o) => normName(calName).includes(normName(o)));
+  const isCxlTitle = (t) => /\b(cxl|cxld|cancel|cancelled|canceled)\b/i.test(t);
+  const isOffCell = (cell) => !!cell && !cell.ln && /^(SCHED(ULED)?\s*OFF|SO|NOW\s*OFF)(\s|$)/i.test(clean(cell.t));
+  const isDnf = (cell) => !!cell && /^DO NOT FILL$/i.test(clean(cell.t));
+  const slotIndexFor = (min) => (min < 12 * 60 ? 0 : (min < 15 * 60 + 30 ? 1 : 2));
+  const placeOf = (ev) => (/indianapolis/i.test(ev.city) && ev.zip ? ev.zip : (ev.city || ev.zip || ''));
+  const lastName = (job) => { const s = clean(job).replace(/^IN-\d+:\s*/i, ''); const parts = s.split(/\s+/); return parts.length ? parts[parts.length - 1] : ''; };
+  function shortTaskTitle(ev) {
+    let t = ev.title;
+    const jn = clean(ev.job).replace(/^IN-\d+:\s*/i, '');
+    if (jn && t.toLowerCase().startsWith(jn.toLowerCase())) t = t.slice(jn.length).replace(/^[\s:(-]+/, '').replace(/\)$/, '');
+    t = t.replace(/^IN-\d+:\s*/i, '');
+    if (!t) t = lastName(ev.job) || 'job';
+    return t.length > 32 ? `${t.slice(0, 30).trim()}..` : t;
+  }
+
+  function analyzeBlock(ctx, block) {
+    const { cells, events, reps, plan, report } = ctx;
+    const { iso, label } = block;
+    const past = iso < todayIso();
+    const dayEvents = events.filter((e) => e.date === iso);
+    const repByCal = {}; reps.forEach((r) => { if (r.calN) repByCal[r.calN] = r; });
+    const byRef = ctx.byRef;
+    const cell = (addr) => cells[addr] || { raw: '', t: '', bg: '', fg: '', ln: '' };
+    const slotRows = block.slots;
+    const otherRows = [block.note, block.flags];
+    const allRows = [...slotRows, ...otherRows];
+
+    // Index of linked cells in this day block
+    const linkedRefs = new Set();
+    const poolCopies = {};   // jobId -> [addr]
+    const slotCells = {};    // jobId -> [addr]
+    // The flags row (INS / NO ROOF ...) is copied down from day to day, so a lead typed there on one day
+    // shows up on every later day too. Only count it on the first day it appears.
+    const skipCell = new Set();
+    CONFIG.REP_COLS.forEach((c) => {
+      const addr = `${c}${block.flags}`; const id = jobIdOf(cell(addr).ln);
+      if (!id) return;
+      if (ctx.flagsSeen.has(id)) skipCell.add(addr); else ctx.flagsSeen.add(id);
+    });
+    block.pool.forEach((r) => CONFIG.REP_COLS.forEach((c) => { const id = jobIdOf(cell(`${c}${r}`).ln); if (id) { linkedRefs.add(id); (poolCopies[id] = poolCopies[id] || []).push(`${c}${r}`); } }));
+    allRows.forEach((r) => CONFIG.REP_COLS.forEach((c) => { const addr = `${c}${r}`; if (skipCell.has(addr)) return; const id = jobIdOf(cell(addr).ln); if (id) { linkedRefs.add(id); (slotCells[id] = slotCells[id] || []).push(addr); } }));
+
+    const dayTag = (rep, extra) => `${label} ${rep ? rep.name : ''}${extra ? ' ' + extra : ''}`.replace(/\s+/g, ' ').trim();
+    const makeYellow = (addr, reason) => { if (cell(addr).bg !== COLORS.YELLOW) plan.add(addr, { fill: SWATCH.YELLOW }, reason); };
+    const yellowWithPool = (addr, id, reason) => { makeYellow(addr, reason); (poolCopies[id] || []).forEach((p) => makeYellow(p, `pool copy of ${addr}: ${reason}`)); };
+
+    // ---- A. every linked slot / note / flags cell ----
+    allRows.forEach((r) => CONFIG.REP_COLS.forEach((c) => {
+      const addr = `${c}${r}`; const x = cell(addr); const id = jobIdOf(x.ln); if (!id || skipCell.has(addr)) return;
+      const rep = reps.find((p) => p.col === c);
+      const evsAll = byRef[id] || [];
+      const sameDay = evsAll.filter((e) => e.date === iso);
+      const onRep = sameDay.filter((e) => rep && rep.calN && e.calN === rep.calN);
+      const pairedText = /paired|pair w/i.test(x.t);
+      const onAnyRep = sameDay.filter((e) => repByCal[e.calN]);
+      const office = sameDay.filter((e) => isOfficeCal(e.cal));
+      const tag = dayTag(rep, `${addr} "${x.t.slice(0, 32)}"`);
+      if (onRep.length || (pairedText && onAnyRep.length)) {
+        const list = onRep.length ? onRep : onAnyRep;
+        const ev = list.find((e) => e.type === 2) || list[0];
+        const cx = list.find((e) => isCxlTitle(e.title));
+        if (cx && !list.some((e) => e.type === 2 && !isCxlTitle(e.title))) {
+          yellowWithPool(addr, id, `AccuLynx: "${cx.title}"`);
+          return;
+        }
+        if (ev.type === 2 && !pairedText) {
+          const ls = cellLeadStart(x.t);
+          const diff = ls && ls.min !== null ? Math.abs(ls.min - ev.sMin) : 0;
+          if (diff >= 15) {
+            const newTok = fmtLead(ev.sMin);
+            const rest = clean(x.t).replace(/^(\d{3,4})(>\s*\d{3,4})?/, '').trim();
+            const newText = `${ls.moved ? clean(x.t).match(/^(\d{3,4})/)[1] : ls.tok}> ${newTok} ${rest}`.trim();
+            plan.add(addr, { text: newText, link: x.ln }, `AccuLynx time is ${fmtClock(ev.sMin)} (sheet said ${ls.tok})`);
+            (poolCopies[id] || []).forEach((p) => { const pc = cell(p); const prest = clean(pc.t).replace(/^(\d{3,4})(>\s*\d{3,4})?/, '').trim(); plan.add(p, { text: `${ls.tok}> ${newTok} ${prest}`.trim(), link: pc.ln }, `pool copy: time moved to ${fmtClock(ev.sMin)}`); });
+          }
+          if (slotRows.includes(r) && isWhiteBg(x.bg) && poolCopies[id]) {
+            plan.add(addr, { fill: SWATCH.GREEN, tcolor: SWATCH.BLACK }, 'Lead Pool lead booked on the rep calendar = assigned');
+          }
+        } else if (!pairedText) {
+          // task written as a range, e.g. "330-430 Mrtinsville SAVE": compare the range with AccuLynx
+          const rg = clean(x.t).match(/^(\d{1,4})-(\d{1,4})\s+(.*)$/);
+          const rs = rg ? rangeTokToMin(rg[1]) : null;
+          if (rg && rs !== null && Math.abs(rs - ev.sMin) >= 15) {
+            const newText = `${fmtTask(ev.sMin)}-${fmtTask(ev.eMin)} ${rg[3]}`.trim();
+            plan.add(addr, { text: newText, link: x.ln }, `AccuLynx has it ${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)} (sheet said ${rg[1]}-${rg[2]})`);
+          }
+        }
+        return;
+      }
+      if (office.length) {
+        const cx = office.find((e) => isCxlTitle(e.title));
+        if (cx) {
+          // really cancelled (the title says CXL / cancel)
+          yellowWithPool(addr, id, `AccuLynx ${cx.cal}: "${cx.title}"`);
+          if (!past && iso !== todayIso()) report.left(`${tag}: cancelled in AccuLynx (${cx.cal}: "${cx.title}") - turned yellow; move it to the CANCELS section if you want the slot reopened.`);
+        } else {
+          // still parked on an office calendar (waiting to be confirmed / moved to the rep) - not a cancel
+          const o = office[0];
+          report.left(`${tag}: still on ${o.cal} at ${fmtClock(o.sMin)} ("${o.title}"), not on ${rep ? rep.name + "'s" : 'the rep'} calendar yet.`);
+        }
+        return;
+      }
+      const moved = evsAll.filter((e) => e.date !== iso && repByCal[e.calN]);
+      if (moved.length) {
+        const m = moved[0];
+        yellowWithPool(addr, id, `moved in AccuLynx to ${m.date.slice(5)} ${fmtClock(m.sMin)} (${m.cal})`);
+        return;
+      }
+      if (x.bg === COLORS.GREEN && slotRows.includes(r)) plan.add(addr, { fill: SWATCH.WHITE }, 'pastel green but not assigned on any rep calendar - back to white');
+      if (sameDay.length) { report.left(`${tag}: only found on ${sameDay[0].cal} (${sameDay[0].title}).`); return; }
+      report.left(`${tag}: not on any AccuLynx calendar${pairedText ? '' : ' (job ' + id.slice(0, 8) + ')'}.`);
+    }));
+
+    // ---- B. pool copies ----
+    Object.entries(poolCopies).forEach(([id, addrs]) => {
+      const slots = slotCells[id] || [];
+      addrs.forEach((p) => {
+        const pc = cell(p);
+        if (slots.length) {
+          const sCells = slots.map((s) => cell(s));
+          const plannedYellow = slots.some((s) => plan.get(s) && plan.get(s).fill === SWATCH.YELLOW);
+          if (sCells.some((s) => s.bg === COLORS.YELLOW) || plannedYellow) { if (pc.bg !== COLORS.YELLOW) plan.add(p, { fill: SWATCH.YELLOW }, 'slot cell is yellow'); }
+          else if (isWhiteBg(pc.bg)) plan.add(p, { fill: SWATCH.LIME }, `placed in ${slots[0]}`);
+          return;
+        }
+        const ev = dayEvents.find((e) => e.ref.startsWith(id) && e.type === 2 && repByCal[e.calN]);
+        if (ev) {
+          const rep = repByCal[ev.calN];
+          const placed = placeAppointment(ctx, block, rep, ev, { text: clean(pc.t), link: pc.ln || jobUrl(id), green: true });
+          if (placed) plan.add(p, { fill: SWATCH.LIME }, `placed in ${placed}`);
+        } else if (pc.bg === COLORS.LIME) {
+          report.left(`${label} pool ${p} "${pc.t.slice(0, 30)}" is lime but is not in any rep slot and not on a rep calendar.`);
+        }
+      });
+    });
+
+    // ---- C. appointments on rep calendars that are missing from the sheet ----
+    reps.forEach((rep) => {
+      if (!rep.calN) return;
+      const mine = dayEvents.filter((e) => e.calN === rep.calN);
+      mine.forEach((ev) => {
+        if (!ev.ref || linkedRefs.has(ev.ref) || ctx.placedRefs.has(`${iso}|${ev.ref}`)) return;
+        if (ev.sMin < 7 * 60 && ev.type === 2) { report.left(`${dayTag(rep)}: "${ev.job || ev.title}" is booked at ${fmtClock(ev.sMin)} - AM/PM mistake in AccuLynx?`); return; }
+        if (ev.type === 2) {
+          const text = `${fmtLead(ev.sMin)} ${placeOf(ev)} ${lastName(ev.job)}`.replace(/\s+/g, ' ').trim();
+          placeAppointment(ctx, block, rep, ev, { text, link: jobUrl(ev.ref), green: false });
+        } else {
+          const dur = ev.eMin - ev.sMin;
+          if (dur < 30 || CONFIG.TRIVIAL_TASKS.test(ev.title) || ev.eMin <= 9 * 60 || ev.sMin >= 19 * 60) return;
+          if (/paired/i.test(ev.title)) return; // handled in D
+          const text = `${fmtTask(ev.sMin)}-${fmtTask(ev.eMin)} ${placeOf(ev)} ${shortTaskTitle(ev)}`.replace(/\s+/g, ' ').trim();
+          placeAppointment(ctx, block, rep, ev, { text, link: jobUrl(ev.ref), task: true });
+        }
+      });
+    });
+
+    // ---- D. "paired" notes: "Nick paired with Hunter" on Hunter's calendar -> Nick's slot ----
+    dayEvents.forEach((ev) => {
+      if (!/paired/i.test(ev.title)) return;
+      const owner = repByCal[ev.calN]; if (!owner) return;
+      const mgr = reps.find((r) => r.manager && new RegExp(`\\b${r.name}\\b`, 'i').test(ev.title) && r.col !== owner.col);
+      if (!mgr) return;
+      const addr = `${mgr.col}${block.slots[slotIndexFor(ev.sMin)]}`;
+      if (clean(cell(addr).t) || plan.get(addr)) return;
+      plan.add(addr, { text: `paired w/ ${owner.name}`, link: ev.ref ? jobUrl(ev.ref) : '' }, `AccuLynx: "${ev.title}"`);
+    });
+
+    // ---- E. off times / limits -> block slots; meetings -> note row (not for past days) ----
+    if (!past) {
+      const late = ctx.afterTuesday;
+      reps.forEach((rep) => {
+        if (!rep.calN) return;
+        dayEvents.filter((e) => e.calN === rep.calN && e.type === 1 && !e.ref).forEach((ev) => {
+          const touchesSlots = ev.allDay || CONFIG.SLOTS.some((s) => ev.sMin < s.last + CONFIG.LEAD_MIN && ev.eMin > s.start);
+          if (!touchesSlots) return;                            // early meetings etc. never matter
+          if (CONFIG.MEETING_TITLES.test(ev.title) || CONFIG.IGNORE_TITLES.test(ev.title)) {
+            // the office keeps meetings in the gray note row, not in the slot - and only when a slot it
+            // touches is still open or holds a lead (a meeting on a day off needs no note)
+            const matters = CONFIG.SLOTS.some((s, i) => { if (!(ev.sMin < s.last + CONFIG.LEAD_MIN && ev.eMin > s.start)) return false; const sc = cell(`${rep.col}${block.slots[i]}`); return !clean(sc.t) || !!sc.ln; });
+            if (!matters) return;
+            const na = `${rep.col}${block.note}`;
+            const text = `${fmtTask(ev.sMin)}-${fmtTask(ev.eMin)} ${ev.title}`.slice(0, 60);
+            const have = clean(cell(na).t);
+            if (!have && !plan.get(na)) plan.add(na, { text, tcolor: 'red' }, `AccuLynx meeting ${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)}`);
+            else if (have && !have.toLowerCase().includes(ev.title.toLowerCase().slice(0, 12))) report.left(`${dayTag(rep)}: AccuLynx has "${ev.title}" ${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)}; the note row already says "${have.slice(0, 30)}".`);
+            return;
+          }
+          CONFIG.SLOTS.forEach((slot, i) => {
+            const leadStart = slot.start, leadEnd = slot.start + CONFIG.LEAD_MIN + CONFIG.DRIVE_MIN;
+            const overlaps = ev.allDay || (ev.sMin <= leadEnd && ev.eMin > leadStart);
+            if (!overlaps) return;
+            const addr = `${rep.col}${block.slots[i]}`;
+            const x = cell(addr);
+            if (plan.get(addr)) return;                         // an appointment already goes here
+            if (clean(x.t)) {                                   // someone wrote something
+              if (x.ln && x.bg !== COLORS.YELLOW && !/paired|pair w/i.test(x.t)) {
+                // only a real clash counts: the lead's own start time (+2 h + drive) must overlap the off time
+                const ls = cellLeadStart(x.t);
+                const rg = clean(x.t).match(/^(\d{1,4})-(\d{1,4})\s/);
+                const st = ls && ls.min !== null ? ls.min : (rg ? rangeTokToMin(rg[1]) : null);
+                const en = st === null ? null : (rg && rangeTokToMin(rg[2]) !== null ? rangeTokToMin(rg[2]) : st + CONFIG.LEAD_MIN + CONFIG.DRIVE_MIN);
+                const clash = st === null ? false : (ev.allDay || (ev.sMin < en && ev.eMin > st));
+                if (clash) report.left(`${dayTag(rep)} ${slot.name}: AccuLynx says "${ev.title}" (${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)}) but the slot holds "${x.t.slice(0, 30)}".`);
+              }
+              return;
+            }
+            const fill = late ? SWATCH.RED1 : SWATCH.RED2;
+            plan.add(addr, { text: ev.title.slice(0, 60), fill, tcolor: fill === SWATCH.RED1 ? SWATCH.WHITE : SWATCH.BLACK }, `AccuLynx: "${ev.title}" ${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)}`);
+          });
+        });
+      });
+    }
+
+    // ---- E2. SCHED OFF on the sheet but AccuLynx shows the rep open -> clear the cell (future days only) ----
+    if (!past) {
+      reps.forEach((rep) => {
+        if (!rep.calN) return;
+        const offEvents = dayEvents.filter((e) => e.calN === rep.calN && e.type === 1 && !e.ref);
+        block.slots.forEach((r, i) => {
+          const addr = `${rep.col}${r}`; const x = cell(addr);
+          if (plan.get(addr) || x.ln) return;
+          const isRed2 = x.bg === COLORS.RED2;
+          if (!isOffCell(x) && !isRed2) return;
+          if (/SELF\s*GEN/i.test(x.t)) return;               // the only exception
+          const slot = CONFIG.SLOTS[i];
+          const leadStart = slot.start, leadEnd = slot.last + CONFIG.LEAD_MIN + CONFIG.DRIVE_MIN;
+          // company-wide meetings (e.g. "NO LEADS! Sales Meeting" on an office calendar) back everyone
+          const company = dayEvents.filter((e) => e.type === 1 && isOfficeCal(e.cal) && /meeting|mtg|no leads/i.test(e.title));
+          const backed = [...offEvents, ...company].some((ev) => ev.allDay || (ev.sMin <= leadEnd && ev.eMin > leadStart));
+          if (backed) return;
+          if (rep.manager) plan.add(addr, { text: 'paired', fill: 'reset', tcolor: SWATCH.BLACK }, `sheet said "${x.t}" but AccuLynx shows ${rep.name} open - manager slot set to paired`);
+          else plan.add(addr, { text: '', fill: 'reset' }, `sheet said "${x.t}" but AccuLynx shows ${rep.name} open - cell opened`);
+        });
+      });
+    }
+
+    // ---- E3. Lead Pool: every customer appointment on the Mars 2 calendar must be in the pool ----
+    {
+      const isPoolCal = (c) => CONFIG.POOL_CALENDARS.some((n) => normName(c).includes(normName(n)));
+      const poolEvents = dayEvents.filter((e) => e.type === 2 && e.ref && isPoolCal(e.cal) && !isCxlTitle(e.title));
+      const usedPool = new Set();
+      poolEvents.forEach((ev) => {
+        if (linkedRefs.has(ev.ref) || ctx.placedRefs.has(`${iso}|${ev.ref}`)) return;
+        // Same lead already typed in the pool without a link (same start time + same town or zip)? Link it instead of adding a copy.
+        const town = normName(ev.city), zip = String(ev.zip || '');
+        const twin = block.pool.flatMap((r) => CONFIG.REP_COLS.map((c) => `${c}${r}`)).find((a) => {
+          const pc = cell(a); if (!clean(pc.t) || pc.ln || plan.get(a)) return false;
+          const ls = cellLeadStart(pc.t); if (!ls || ls.min === null || Math.abs(ls.min - ev.sMin) >= 15) return false;
+          const low = clean(pc.t).toLowerCase();
+          return (town && low.includes(town)) || (zip && low.includes(zip));
+        });
+        if (twin) {
+          const pc = cell(twin);
+          plan.add(twin, { text: clean(pc.t), link: jobUrl(ev.ref) }, `same lead as ${ev.cal} ${fmtClock(ev.sMin)} ${lastName(ev.job)} - link added`);
+          ctx.placedRefs.add(`${iso}|${ev.ref}`);
+          return;
+        }
+        const row = block.pool[slotIndexFor(ev.sMin)];
+        const target = CONFIG.REP_COLS.map((c) => `${c}${row}`).find((a) => !usedPool.has(a) && !plan.get(a) && (!clean(cell(a).t) || isDnf(cell(a))));
+        if (!target) { report.left(`${label}: no free Lead Pool cell for "${fmtLead(ev.sMin)} ${placeOf(ev)} ${lastName(ev.job)}" (${ev.cal}).`); return; }
+        usedPool.add(target); ctx.placedRefs.add(`${iso}|${ev.ref}`);
+        const text = `${fmtLead(ev.sMin)} ${placeOf(ev)} ${lastName(ev.job)}`.replace(/\s+/g, ' ').trim();
+        plan.add(target, { text, link: jobUrl(ev.ref), fill: SWATCH.WHITE, tcolor: SWATCH.BLACK }, `on ${ev.cal} ${fmtClock(ev.sMin)} but not in the Lead Pool${isDnf(cell(target)) ? ' (took a DO NOT FILL cell)' : ''}`);
+      });
+    }
+
+    // ---- E4. Gray note row: a note with nothing behind it in AccuLynx is removed (future days only) ----
+    if (!past) {
+      const toks = (str) => new Set(clean(str).toLowerCase().replace(/[^a-z0-9: ]/g, ' ').split(' ').filter((w) => w.length >= 3 || /^\d+$/.test(w)));
+      const timeForms = (min) => { const h = (Math.floor(min / 60) % 12) || 12, mm = min % 60; return [`${h}`, `${h}${pad2(mm)}`, `${h}:${pad2(mm)}`, `${h}${mm ? pad2(mm) : ''}pm`, `${h}${mm ? pad2(mm) : ''}am`]; };
+      reps.forEach((rep) => {
+        if (!rep.calN) return;
+        const addr = `${rep.col}${block.note}`; const x = cell(addr);
+        if (!clean(x.t) || x.ln || plan.get(addr)) return;
+        const mine = dayEvents.filter((e) => e.calN === rep.calN);
+        const nt = toks(x.t);
+        const backed = mine.some((ev) => {
+          const et = toks(ev.title + ' ' + ev.job + ' ' + ev.city + ' ' + ev.zip);
+          for (const w of nt) if (et.has(w)) return true;
+          for (const m of [ev.sMin, ev.eMin]) for (const f of timeForms(m)) if (nt.has(f)) return true;
+          return false;
+        });
+        if (!backed) plan.add(addr, { text: '' }, `note "${x.t.slice(0, 30)}" has nothing behind it on ${rep.name}'s AccuLynx calendar - removed`);
+      });
+    }
+
+    // ---- F. managers -> paired, no-calendar reps -> SELF GEN ----
+    if (!past || ctx.fillPast) {
+      reps.forEach((rep) => {
+        if (!rep.manager && !rep.noCal) return;
+        block.slots.forEach((r) => {
+          const addr = `${rep.col}${r}`;
+          if (clean(cell(addr).t) || plan.get(addr)) return;
+          if (rep.manager) plan.add(addr, { text: 'paired', tcolor: SWATCH.BLACK }, 'manager open slot');
+          else plan.add(addr, { text: 'SELF GEN', tcolor: SWATCH.BLACK }, 'rep has no AccuLynx calendar');
+        });
+      });
+    }
+
+    // ---- H1. wording: Must Hit / Can't Miss / MUST HI ... -> CANT MISS ; "NEEDS CALLED" -> cyan, words removed ----
+    [...block.pool, ...allRows].forEach((r) => CONFIG.REP_COLS.forEach((c) => {
+      const addr = `${c}${r}`; const x = cell(addr); const p0 = plan.get(addr);
+      const t = p0 && p0.text !== undefined ? p0.text : clean(x.t); if (!t) return;
+      const link = p0 && p0.text !== undefined ? p0.link : x.ln;
+      let nt = t.replace(/\b(must\s*hit|must\s*hi|must\s*run|can'?t\s*miss|cant\s*miss|cannot\s*miss)\b/gi, 'CANT MISS');
+      let cyan = false;
+      if (/\bneeds?\s*call(ed)?\b/i.test(nt)) { nt = clean(nt.replace(/\bneeds?\s*call(ed)?\b/gi, '')); cyan = true; }
+      if (nt !== t) plan.add(addr, { text: nt, link }, 'standard wording (CANT MISS / needs called = cyan)');
+      if (cyan && x.bg !== COLORS.CYAN) plan.add(addr, { fill: 'cyan', force: true }, 'needs called = cyan');
+    }));
+
+    // ---- H2. same lead (same link) under two reps on one day ----
+    {
+      const byJob = {};
+      slotRows.forEach((r) => CONFIG.REP_COLS.forEach((c) => {
+        const addr = `${c}${r}`; const x = cell(addr); const id = jobIdOf(x.ln);
+        if (!id || /paired|pair w/i.test(x.t)) return;
+        (byJob[id] = byJob[id] || []).push({ addr, col: c, rep: reps.find((p) => p.col === c) });
+      }));
+      Object.entries(byJob).forEach(([id, list]) => {
+        const cols = [...new Set(list.map((l) => l.col))];
+        if (cols.length < 2) return;
+        const evs = (byRef[id] || []).filter((e) => e.date === iso);
+        const owner = list.find((l) => l.rep && l.rep.calN && evs.some((e) => e.calN === l.rep.calN && e.type === 2)) ||
+                      list.find((l) => l.rep && !l.rep.manager) || list[0];
+        const mgrs = list.filter((l) => l !== owner && l.rep && l.rep.manager);
+        if (mgrs.length && mgrs.length === list.length - 1) {
+          mgrs.forEach((m) => plan.add(m.addr, { text: `paired w/ ${owner.rep.name}`, link: cell(m.addr).ln }, `same lead as ${owner.addr} (${owner.rep.name}) - manager's copy written as paired`));
+        } else {
+          list.forEach((l) => plan.add(l.addr, { fill: 'cyan', force: true }, `same lead is under ${cols.length} reps (${list.map((z) => z.addr).join(', ')}) - cyan for the manager to fix`));
+          report.left(`${label}: the same lead is under ${list.map((z) => (z.rep ? z.rep.name : z.col) + ' ' + z.addr).join(' and ')} - marked cyan.`);
+        }
+      });
+    }
+
+    // ---- H3. Lead Pool layout: DO NOT FILL count + retail left-to-right / insurance right-to-left (today and future) ----
+    if (!past) {
+      const effective = (a) => {
+        const x = cell(a); const p0 = plan.get(a);
+        const t = p0 && p0.text !== undefined ? clean(p0.text) : clean(x.t);
+        const ln = p0 && p0.text !== undefined ? (p0.link || '') : x.ln;
+        const bg = p0 && p0.fill ? (p0.fill === 'reset' ? '' : hexOfSwatch(p0.fill)) : x.bg;
+        return { t, ln, bg };
+      };
+      // links used in the day's slot / note rows (a pool lead placed below counts once, not twice)
+      const placedIds = new Set();
+      allRows.forEach((r) => CONFIG.REP_COLS.forEach((c) => { const id = jobIdOf(effective(`${c}${r}`).ln); if (id) placedIds.add(id); }));
+      const PRODUCT = /(roof|roofing|sid|siding|gut|gutters?|win|windows?|doors?|soffit|sof|fascia|fas|s\/f|s,f|sf|hardie|insulation|chimney|skylights?|masonry|trim|spd|paint|porch|deck|metal|shingles?|repair|replacement|a\/r)$/i;
+      const TAG = /^(\d?l|1lg|so|pc|pl|rh(\/\w+)?|cant|miss|pd|pgt|call|in|!+|\*+|[a-z]{2}|\d{1,3}%?|yo|ins|ins\.)$/i;
+      const isInsurance = (t) => {
+        const words = clean(t.replace(/[*!]+/g, ' ')).split(' ').slice(1);   // drop the time
+        while (words.length && TAG.test(words[words.length - 1])) words.pop();
+        const last = words[words.length - 1] || '';
+        if (!last || PRODUCT.test(last) || /\d/.test(last)) return false;
+        return /^[A-Z][a-z'-]+$/.test(last) && words.length >= 2;            // ends with a last name
+      };
+      block.slots.forEach((slotRow, i) => {
+        const poolRow = block.pool[i];
+        const cols = CONFIG.REP_COLS.filter((c) => cell(`${c}${poolRow}`).bg !== PATRICK_BLUE);
+        // open slots this row needs = column B now, adjusted for slot cells this run opens or fills
+        let need = parseInt(clean(cell(`B${slotRow}`).t), 10);
+        if (Number.isNaN(need)) return;
+        CONFIG.REP_COLS.forEach((c) => {
+          const a = `${c}${slotRow}`; const p0 = plan.get(a); if (!p0 || p0.text === undefined) return;
+          const was = !!clean(cell(a).t), now = !!clean(p0.text);
+          if (was && !now) need += 1; if (!was && now) need -= 1;
+        });
+        const items = cols.map((c) => ({ c, ...effective(`${c}${poolRow}`) })).filter((it) => it.t && !isDnf({ t: it.t }));
+        const unplaced = items.filter((it) => !(jobIdOf(it.ln) && placedIds.has(jobIdOf(it.ln))) && it.bg !== COLORS.YELLOW);
+        const keep = Math.max(items.length, items.length - unplaced.length + Math.max(need, 0), unplaced.length);
+        if (keep > cols.length) { report.left(`${label} pool row ${poolRow}: ${keep} cells needed but only ${cols.length} columns - DO NOT FILL left as is.`); return; }
+        const minOf = (t) => { const ls = cellLeadStart(t); return ls && ls.min !== null ? ls.min : 9999; };
+        const retail = items.filter((it) => !isInsurance(it.t)).sort((a, b) => minOf(a.t) - minOf(b.t));
+        const ins = items.filter((it) => isInsurance(it.t)).sort((a, b) => minOf(a.t) - minOf(b.t));
+        // Layout, left to right: retail leads | open cells | DO NOT FILL | insurance leads (far right)
+        const layout = new Array(cols.length).fill(null);
+        retail.forEach((it, k) => { layout[k] = it; });
+        ins.forEach((it, k) => { layout[cols.length - 1 - k] = it; });
+        const openCells = keep - items.length;                 // empty cells kept for leads still needed
+        cols.forEach((c, k) => {
+          const a = `${c}${poolRow}`; const cur = effective(a); const want = layout[k];
+          if (want) {
+            if (cur.t === want.t && cur.ln === want.ln && cur.bg === want.bg) return;
+            plan.add(a, { text: want.t, link: want.ln, fill: want.bg ? (PALETTE[want.bg] || 'reset') : 'reset', force: true }, `pool order: ${isInsurance(want.t) ? 'insurance, far right' : 'retail, left to right'}`);
+          } else if (k < retail.length + openCells) {
+            if (!cur.t && isWhiteBg(cur.bg)) return;
+            plan.add(a, { text: '', link: '', fill: 'reset', force: true }, `open pool cell (${need} lead${need === 1 ? '' : 's'} still needed)`);
+          } else {
+            if (/^DO NOT FILL$/i.test(cur.t) && isWhiteBg(cur.bg)) return;
+            plan.add(a, { text: 'DO NOT FILL', link: '', fill: 'reset', tcolor: 'dark gray 1', force: true }, `DO NOT FILL - only ${need} more lead${need === 1 ? '' : 's'} needed in this row`);
+          }
+        });
+      });
+    }
+
+    // ---- G0. wrong text colors: white letters anywhere except dark red or Patrick's blue ----
+    [...block.pool, ...slotRows].forEach((r) => CONFIG.REP_COLS.forEach((c) => {
+      const addr = `${c}${r}`; const x = cell(addr);
+      if (!clean(x.t) || plan.get(addr)) return;
+      if (/^TAKEN$/i.test(clean(x.t))) return;               // Lead Slots marks taken pool cells in bright red - keep them
+      const want = textColorFor(x.bg, !!x.ln);
+      const have = x.fg === '#ffffff' ? SWATCH.WHITE : (x.fg === '#000000' || !x.fg ? SWATCH.BLACK : 'other');
+      if (have !== want && !(want === SWATCH.BLACK && x.fg === GRAY_DNF)) plan.add(addr, { tcolor: want }, `letters were ${x.fg || 'default'} on ${x.bg || 'white'} - set to ${want}`);
+    }));
+
+    // ---- G. report-only checks ----
+    [...block.pool, ...allRows].forEach((r) => CONFIG.REP_COLS.forEach((c) => {
+      const addr = `${c}${r}`; const x = cell(addr);
+      if (x.raw && !x.t && !plan.get(addr)) plan.add(addr, { text: '' }, 'cell held only spaces (it threw off the column B count)');
+      const t = clean(x.t);
+      if (/\bPGT\b/i.test(t)) report.left(`${label} ${addr} "${t.slice(0, 30)}": PGT tag (process violation).`);
+      if (/\bPD\b/.test(t)) report.left(`${label} ${addr} "${t.slice(0, 30)}": PD tag (previous demo, process violation).`);
+      if (/\bcall in\b/i.test(t)) report.left(`${label} ${addr} "${t.slice(0, 30)}": call-in tag (process violation).`);
+      if (/\b1LG\b/i.test(t) && !plan.get(addr)) plan.add(addr, { text: t.replace(/\b1LG\b/gi, '1L'), link: x.ln }, 'written 1LG - standard is 1L');
+      if (x.bg === COLORS.YELLOW && x.ln) {
+        const id = jobIdOf(x.ln);
+        const still = dayEvents.find((e) => e.ref.startsWith(id) && e.type === 2 && repByCal[e.calN] && !isCxlTitle(e.title));
+        if (still) report.left(`${label} ${addr} "${t.slice(0, 30)}" is yellow on the sheet but AccuLynx still has it ${fmtClock(still.sMin)} on ${still.cal}.`);
+      }
+    }));
+  }
+
+  // Put an appointment into the best cell of the rep's column. Returns the address used or null.
+  function placeAppointment(ctx, block, rep, ev, opts) {
+    const { cells, plan, report } = ctx;
+    const cell = (addr) => cells[addr] || { raw: '', t: '', bg: '', fg: '', ln: '' };
+    const key = `${block.iso}|${ev.ref}`;
+    if (ctx.placedRefs.has(key)) return null;
+    const primary = `${rep.col}${block.slots[slotIndexFor(ev.sMin)]}`;
+    const isSat = block.date.getDay() === 6;
+    const candidates = [primary, ...block.slots.map((r) => `${rep.col}${r}`).filter((a) => a !== primary), `${rep.col}${block.note}`, `${rep.col}${block.flags}`];
+    let target = null, replaced = '';
+    for (const addr of candidates) {
+      if (plan.get(addr)) continue;
+      const x = cell(addr);
+      if (!clean(x.t)) { target = addr; break; }
+      if (addr === primary && (isOffCell(x) || (isSat && isDnf(x)) || ctx.ownCells.has(addr))) { target = addr; replaced = x.t; break; }
+    }
+    if (!target) {
+      report.left(`${block.label} ${rep.name}: no free cell for "${opts.text}" (${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)}, ${ev.title}).`);
+      return null;
+    }
+    const change = { text: opts.text, link: opts.link };
+    if (opts.green) { change.fill = SWATCH.GREEN; change.tcolor = SWATCH.BLACK; }
+    else if (opts.task) { change.fill = SWATCH.RED1; change.tcolor = SWATCH.WHITE; }
+    else { change.tcolor = SWATCH.BLACK; if (replaced || !isWhiteBg(cell(target).bg) && [COLORS.RED1, COLORS.RED2].includes(cell(target).bg)) change.fill = SWATCH.WHITE; }
+    const why = `${ev.type === 2 ? 'appointment' : 'job task'} on ${ev.cal} ${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)}${replaced ? ` (replaced "${replaced}")` : ''}${target !== primary ? ' (slot full, used ' + (block.slots.includes(+splitAddr(target).row) ? 'another row' : 'the note/flags row') + ')' : ''}`;
+    plan.add(target, change, why);
+    ctx.placedRefs.add(key);
+    return target;
+  }
+
+  // Plan container: one entry per cell, merged
+  function makePlan(cells) {
+    const items = new Map();
+    return {
+      add(addr, change, reason) {
+        change = Object.assign({}, change);
+        const x = cells[addr] || {};
+        const protectedBg = [COLORS.YELLOW, COLORS.CYAN].includes(x.bg);
+        if (change.fill && protectedBg && !change.force && change.text === undefined && change.fill !== SWATCH.YELLOW) {
+          delete change.fill;                                  // someone chose yellow / cyan on purpose - leave it
+          if (Object.keys(change).length === 0) return;
+        }
+        delete change.force;
+        const cur = items.get(addr) || { addr, reasons: [] };
+        Object.assign(cur, change);
+        if (reason) cur.reasons.push(reason);
+        items.set(addr, cur);
+      },
+      get(addr) { return items.get(addr); },
+      list() { return Array.from(items.values()).sort((a, b) => { const A = splitAddr(a.addr), B = splitAddr(b.addr); return A.row - B.row || colIndex(A.col) - colIndex(B.col); }); },
+      size() { return items.size; }
+    };
+  }
+
+  // =====================================================================================
+  // Run controller
+  // =====================================================================================
+  async function runCheck(opts, ui) {
+    const log = ui.log;
+    const report = { changed: [], leftList: [], left(s) { if (!this.leftList.includes(s)) this.leftList.push(s); } };
+    const range = parseDateInput(opts.dates);
+    log(`Dates: ${isoDate(range.start)} to ${isoDate(range.end)} (${range.note}).`);
+    const calendars = await getCalendars(log);
+    log(`AccuLynx calendars known: ${calendars.length}.`);
+
+    // weeks to work
+    const weeks = []; let m = mondayOf(range.start);
+    while (m <= range.end) { weeks.push(m); m = addDays(m, 7); }
+    const fetchStart = mondayOf(range.start), fetchEnd = addDays(mondayOf(weeks[weeks.length - 1]), 7);
+    log('Reading AccuLynx appointments...');
+    const raw = await fetchAppointments(calendars.map((c) => c.id), fetchStart, fetchEnd, log);
+    const events = normalizeEvents(raw, calendars);
+    log(`Paired appointments (Attendees) added to ${events.filter((e) => e.attendeeOf).length} extra rep calendar slot(s).`);
+    log(`AccuLynx events: ${events.length}.`);
+    const byRef = {}; events.forEach((e) => { if (e.ref) (byRef[e.ref] = byRef[e.ref] || []).push(e); });
+    // short-id lookup too (links hold the full id; events hold the full id - keep both)
+    const byRefFull = byRef;
+
+    const allChanges = [];
+    for (const monday of weeks) {
+      const tabName = tabNameFor(monday);
+      log(`--- Week tab ${tabName} ---`);
+      await switchToTab(tabName);
+      const gid = currentGid();
+      if (!gid) throw new Error('Could not read the tab id (gid) from the address bar.');
+      const cells = await readSheet(gid);
+      const o1 = clean((cells.O1 || {}).t);
+      const o1Date = parseMD(o1.split(' ')[0] || '', monday.getFullYear());
+      const weekMonday = monday;
+      if (o1Date && isoDate(o1Date) !== isoDate(monday)) log(`Note: O1 says ${o1} but the tab name says ${isoDate(monday)}; using the tab name.`);
+      let blocks = buildBlocks(cells, weekMonday);
+      if (blocks.length < 7) throw new Error(`I only found ${blocks.length} day blocks on ${tabName}; the layout looks different. Nothing was changed.`);
+      blocks = blocks.slice(0, 7); // the summary rows under Sunday also list the names - ignore them
+      const reps = buildReps(cells, blocks[0], calendars);
+      reps.filter((r) => !r.cfg).forEach((r) => report.left(`Column ${r.col} "${r.name}" is not in my rep list (CONFIG.REPS) - I skipped that column.`));
+      reps.filter((r) => r.cfg && !r.noCal && !r.cal).forEach((r) => report.left(`No AccuLynx calendar found for ${r.name} (${r.cfg.cal}) - open the AccuLynx calendar page again to refresh the list.`));
+      const ownKey = `lcc_own:${SSID}:${gid}`;
+      const ownCells = new Set(GM_getValue(ownKey, []));
+      const tuesdayBefore = addDays(weekMonday, -6); tuesdayBefore.setHours(23, 59, 59, 999);
+      const ctx = { cells, events, reps, byRef: byRefFull, plan: makePlan(cells), report, placedRefs: new Set(), flagsSeen: new Set(), ownCells, afterTuesday: new Date() > tuesdayBefore, fillPast: opts.fillPast };
+      blocks.forEach((b) => { if (b.iso >= isoDate(range.start) && b.iso <= isoDate(range.end)) analyzeBlock(ctx, b); });
+
+      const planned = ctx.plan.list();
+      log(`${planned.length} cell change(s) planned on ${tabName}.`);
+      planned.forEach((p) => log(`  ${p.addr}: ${describe(p)}  <- ${p.reasons.join('; ')}`));
+      if (opts.preview) { allChanges.push(...planned.map((p) => ({ tab: tabName, addr: p.addr, desc: describe(p), reasons: p.reasons, preview: true }))); continue; }
+
+      // ---- apply ----
+      ui.setBusy(true, 'Writing to the sheet - please do not click or type until this finishes.');
+      if (!opts.preview) { ui.progress('Formatting the whole tab: Arial 9, wrap, center, middle'); await applyBaseFormat(`A1:AD${CONFIG.MAX_ROW}`, log); }
+      let n = 0;
+      for (const p of planned) {
+        checkStop();
+        n += 1; ui.progress(`Writing ${n}/${planned.length}: ${p.addr}`);
+        if (!activeTabName().includes(tabName)) throw new Error(`The sheet tab changed while I was writing (now on "${activeTabName()}"). Stopped after ${n - 1} change(s); use Undo last run if needed.`);
+        const before = cells[p.addr] || { raw: '', t: '', bg: '', fg: '', ln: '' };
+        const rec = { tab: tabName, gid, addr: p.addr, before: { t: before.raw, bg: before.bg, fg: before.fg, ln: before.ln }, desc: describe(p), reasons: p.reasons, done: [] };
+        try {
+          if (p.text !== undefined) {
+            const value = p.link ? `=HYPERLINK("${p.link.replace(/"/g, '')}","${p.text.replace(/"/g, "'")}")` : p.text;
+            await writeText(p.addr, value); rec.done.push('text');
+          }
+          if (p.fill) { await setColor(p.addr, 'fill', p.fill); rec.done.push('fill'); }
+          // text color follows the fill: white only on dark red or Patrick's blue, links blue, everything else black
+          const newBg = p.fill ? (p.fill === 'reset' ? '' : hexOfSwatch(p.fill)) : before.bg;
+          const linked = p.text !== undefined ? !!p.link : !!before.ln;
+          const tc = p.tcolor || ((p.text !== undefined || p.fill) ? textColorFor(newBg, linked) : null);
+          if (tc) { await setColor(p.addr, 'text', tc); rec.done.push('text color'); }
+          if (p.text !== undefined && clean(p.text)) { await applyBaseFormat(p.addr, log); rec.done.push('format'); }
+          ownCells.add(p.addr);
+        } catch (e) {
+          rec.error = e.message; log(`  !! ${p.addr}: ${e.message}`);
+        }
+        allChanges.push(rec);
+        // save progress after every cell so "Undo last run" works even if the run is stopped or the page reloads
+        GM_setValue(`lcc_lastrun:${SSID}`, { ts: Date.now(), changes: allChanges.filter((c) => !c.preview && !c.error) });
+        GM_setValue(ownKey, Array.from(ownCells));
+      }
+      GM_setValue(ownKey, Array.from(ownCells));
+      ui.setBusy(false);
+
+      // ---- verify ----
+      if (planned.length) {
+        log('Verifying...'); await sleep(3500);
+        const after = await readSheet(gid);
+        planned.forEach((p) => {
+          const x = after[p.addr] || { t: '', bg: '', fg: '' };
+          const want = p.text !== undefined ? clean(p.text) : null;
+          const okText = want === null || clean(x.t) === want;
+          const okFill = !p.fill || x.bg === hexOfSwatch(p.fill) || ((p.fill === SWATCH.WHITE || p.fill === 'reset') && isWhiteBg(x.bg));
+          if (!okText || !okFill) report.left(`VERIFY: ${p.addr} did not come out as planned (text "${x.t}", fill ${x.bg || 'none'}). Please look at it.`);
+        });
+      }
+    }
+    GM_setValue(`lcc_lastrun:${SSID}`, { ts: Date.now(), changes: allChanges.filter((c) => !c.preview && !c.error) });
+    return { range, changes: allChanges, left: report.leftList };
+  }
+  function hexOfSwatch(name) { const e = Object.entries(PALETTE).find(([, n]) => n === name); return e ? e[0] : ''; }
+  function describe(p) {
+    const parts = [];
+    if (p.text !== undefined) parts.push(`text "${p.text}"${p.link ? ' (linked)' : ''}`);
+    if (p.fill) parts.push(p.fill === 'reset' ? 'fill cleared' : `fill ${p.fill}`);
+    if (p.tcolor) parts.push(`text color ${p.tcolor}`);
+    return parts.join(', ');
+  }
+  async function undoLastRun(ui) {
+    const last = GM_getValue(`lcc_lastrun:${SSID}`, null);
+    if (!last || !last.changes.length) { ui.log('Nothing to undo.'); return; }
+    ui.setBusy(true, 'Undoing the last run - please do not click or type.');
+    const changes = last.changes.slice().reverse();
+    let n = 0;
+    for (const c of changes) {
+      checkStop();
+      n += 1; ui.progress(`Undo ${n}/${changes.length}: ${c.addr}`);
+      try {
+        await switchToTab(c.tab);
+        const b = c.before;
+        if (c.done.includes('text')) {
+          const value = b.ln ? `=HYPERLINK("${b.ln.replace(/"/g, '')}","${clean(b.t).replace(/"/g, "'")}")` : b.t.replace(/\s+$/, '');
+          await writeText(c.addr, value);
+        }
+        if (c.done.includes('fill')) await setColor(c.addr, 'fill', isWhiteBg(b.bg) ? 'reset' : (PALETTE[b.bg] || 'reset'));
+        if (c.done.includes('text color')) await setColor(c.addr, 'text', b.fg ? (PALETTE[b.fg] || 'reset') : 'reset');
+        ui.log(`  restored ${c.addr}`);
+      } catch (e) { ui.log(`  !! could not restore ${c.addr}: ${e.message}`); }
+    }
+    ui.setBusy(false);
+    GM_setValue(`lcc_lastrun:${SSID}`, { ts: Date.now(), changes: [] });
+    ui.log('Undo finished.');
+  }
+
+  // =====================================================================================
+  // UI
+  // =====================================================================================
+  function buildUI() {
+    const btn = document.createElement('button');
+    btn.textContent = 'Lead check';
+    btn.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483000;background:#1a73e8;color:#fff;border:0;border-radius:20px;padding:10px 16px;font:bold 13px Arial,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.35);cursor:pointer';
+    document.body.appendChild(btn);
+
+    // Built with createElement only (no innerHTML): Google Sheets enforces Trusted Types.
+    const el = (tag, style, text, attrs) => {
+      const e = document.createElement(tag);
+      if (style) e.style.cssText = style;
+      if (text !== undefined && text !== null) e.textContent = text;
+      Object.entries(attrs || {}).forEach(([k, v]) => { if (k === 'checked') e.checked = !!v; else e.setAttribute(k, v); });
+      return e;
+    };
+    const panel = el('div', 'position:fixed;right:18px;bottom:64px;width:520px;max-height:80vh;z-index:2147483001;background:#fff;border:1px solid #bbb;border-radius:8px;box-shadow:0 4px 18px rgba(0,0,0,.35);font:13px Arial,sans-serif;color:#222;display:none;flex-direction:column');
+    const head = el('div', 'padding:10px 12px;border-bottom:1px solid #ddd;display:flex;align-items:center;gap:8px;background:#f1f5fb;border-radius:8px 8px 0 0');
+    head.appendChild(el('b', 'flex:1', `Lead calendar check - ${CONFIG.SPREADSHEETS[SSID]}`));
+    head.appendChild(el('button', 'border:0;background:none;font-size:18px;cursor:pointer', '\u00d7', { 'data-act': 'close', title: 'Close' }));
+    const opts = el('div', 'padding:10px 12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;border-bottom:1px solid #eee');
+    const lDates = el('label', '', 'Dates ');
+    lDates.appendChild(el('input', 'width:190px;padding:4px 6px', null, { 'data-f': 'dates', placeholder: '11/9-11/15 (blank = open tab)' }));
+    const lPrev = el('label', '', null, { title: 'Shows what it would change without touching the sheet' });
+    lPrev.appendChild(el('input', '', null, { type: 'checkbox', 'data-f': 'preview' })); lPrev.appendChild(document.createTextNode(' Preview only'));
+    const lPast = el('label', '', null, { title: 'Also write paired / SELF GEN into empty manager and Colin cells on days that already passed' });
+    lPast.appendChild(el('input', '', null, { type: 'checkbox', 'data-f': 'fillPast', checked: true })); lPast.appendChild(document.createTextNode(" Fill past days' paired/SELF GEN"));
+    opts.appendChild(lDates); opts.appendChild(lPrev); opts.appendChild(lPast);
+    const bar = el('div', 'padding:8px 12px;display:flex;gap:8px;border-bottom:1px solid #eee');
+    bar.appendChild(el('button', 'background:#1a73e8;color:#fff;border:0;border-radius:4px;padding:7px 14px;font-weight:bold;cursor:pointer', 'RUN', { 'data-act': 'run' }));
+    bar.appendChild(el('button', 'background:#000;color:#fff;border:0;border-radius:4px;padding:7px 12px;font-weight:bold;cursor:pointer', 'STOP', { 'data-act': 'stop' }));
+    bar.appendChild(el('button', 'border:1px solid #bbb;background:#fff;border-radius:4px;padding:7px 12px;cursor:pointer', 'Undo last run', { 'data-act': 'undo' }));
+    bar.appendChild(el('button', 'border:1px solid #bbb;background:#fff;border-radius:4px;padding:7px 12px;cursor:pointer', 'Copy report', { 'data-act': 'copy' }));
+    bar.appendChild(el('span', 'flex:1;align-self:center;color:#555', '', { 'data-f': 'status' }));
+    const logPre = el('pre', 'margin:0;padding:10px 12px;overflow:auto;flex:1;white-space:pre-wrap;font:12px/1.4 Consolas,monospace;background:#fafafa;border-radius:0 0 8px 8px;min-height:120px;max-height:55vh', '', { 'data-f': 'log' });
+    panel.appendChild(head); panel.appendChild(opts); panel.appendChild(bar); panel.appendChild(logPre);
+    document.body.appendChild(panel); panelEl = panel;
+    const q = (sel) => panel.querySelector(`[data-f="${sel}"]`);
+    const logEl = q('log'); const statusEl = q('status');
+    let reportText = '';
+    const ui = {
+      log(s) { logEl.textContent += `${s}\n`; logEl.scrollTop = logEl.scrollHeight; },
+      progress(s) { statusEl.textContent = s; },
+      setBusy(on, msg) {
+        if (on && !overlayEl) {
+          overlayEl = document.createElement('div');
+          overlayEl.style.cssText = 'position:fixed;inset:0;z-index:2147482999;background:rgba(255,255,255,.12);cursor:wait';
+          const note = document.createElement('div');
+          note.textContent = msg || 'Working...';
+          note.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);background:#c62828;color:#fff;padding:8px 16px;border-radius:6px;font:bold 13px Arial,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.4)';
+          overlayEl.appendChild(note);
+          const stopB = document.createElement('button');
+          stopB.textContent = 'STOP';
+          stopB.style.cssText = 'position:fixed;top:12px;left:calc(50% + 230px);background:#000;color:#fff;border:2px solid #fff;border-radius:6px;padding:7px 16px;font:bold 13px Arial,sans-serif;cursor:pointer;z-index:2147483002';
+          stopB.onclick = (e) => { e.stopPropagation(); stopRequested = true; note.textContent = 'Stopping after the current cell...'; };
+          overlayEl.appendChild(stopB);
+          document.body.appendChild(overlayEl);
+        } else if (!on && overlayEl) { overlayEl.remove(); overlayEl = null; }
+        if (!on) statusEl.textContent = '';
+      }
+    };
+    const cal = GM_getValue('lcc_calendars', null);
+    ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
+    ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
+
+    let running = false;
+    panel.addEventListener('click', async (ev) => {
+      const act = ev.target.getAttribute('data-act'); if (!act) return;
+      if (act === 'close') { panel.style.display = 'none'; return; }
+      if (act === 'copy') { GM_setClipboard(reportText || logEl.textContent); statusEl.textContent = 'Copied.'; setTimeout(() => { statusEl.textContent = ''; }, 1500); return; }
+      if (act === 'stop') { if (running) { stopRequested = true; statusEl.textContent = 'Stopping after the current cell...'; } return; }
+      if (running) return;
+      running = true; stopRequested = false;
+      try {
+        if (act === 'undo') { if (confirm('Put back every cell changed by the last run?')) await undoLastRun(ui); }
+        if (act === 'run') {
+          logEl.textContent = ''; reportText = '';
+          const opts = { dates: q('dates').value, preview: q('preview').checked, fillPast: q('fillPast').checked };
+          const res = await runCheck(opts, ui);
+          reportText = formatReport(res, opts);
+          ui.log('\n================ REPORT ================\n' + reportText);
+        }
+      } catch (e) {
+        ui.setBusy(false);
+        ui.log(`\nSTOPPED: ${e.message}`);
+      } finally { running = false; }
+    });
+    btn.addEventListener('click', () => { panel.style.display = panel.style.display === 'none' ? 'flex' : 'none'; });
+  }
+  function formatReport(res, opts) {
+    const lines = [];
+    lines.push(`Lead calendar check - ${CONFIG.SPREADSHEETS[SSID]} - ${isoDate(res.range.start)} to ${isoDate(res.range.end)}${opts.preview ? ' (PREVIEW, nothing changed)' : ''}`);
+    const changed = res.changes.filter((c) => !c.error);
+    const failed = res.changes.filter((c) => c.error);
+    lines.push(`\nCHANGED (${changed.length})`);
+    if (!changed.length) lines.push('  nothing');
+    changed.forEach((c) => lines.push(`  ${c.tab} ${c.addr}: ${c.desc} - ${c.reasons.join('; ')}`));
+    if (failed.length) { lines.push(`\nFAILED (${failed.length})`); failed.forEach((c) => lines.push(`  ${c.tab} ${c.addr}: ${c.desc} - ${c.error}`)); }
+    lines.push(`\nLEFT FOR YOU (${res.left.length})`);
+    if (!res.left.length) lines.push('  nothing');
+    res.left.forEach((s) => lines.push(`  ${s}`));
+    return lines.join('\n');
+  }
+
+  // wait for the Sheets UI to be ready
+  let waited = 0;
+  const readyTimer = setInterval(() => {
+    waited += 1;
+    if (document.querySelector('#t-name-box') && document.querySelector('.docs-sheet-tab')) { clearInterval(readyTimer); buildUI(); }
+    else if (waited > 60) clearInterval(readyTimer);
+  }, 1000);
+})();
