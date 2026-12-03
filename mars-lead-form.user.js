@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.10.2
+// @version      1.10.3
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -618,7 +618,7 @@
     const btn = el('button', `position:fixed;top:12px;right:20px;z-index:2147483000;background:${GREEN};color:#fff;border:0;border-radius:12px;padding:3px 10px;font:700 11px Arial,sans-serif;letter-spacing:.04em;box-shadow:0 1px 4px rgba(0,0,0,.25);cursor:pointer`, '+ LEAD', { title: 'Mars lead form' });
     const panel = el('div', `position:fixed;z-index:2147483001;width:460px;max-width:calc(100vw - 16px);background:#fff;border:1px solid ${LINE};border-radius:10px;box-shadow:0 8px 28px rgba(16,24,40,.25);font:13px Arial,sans-serif;color:#1d2430;display:none;overflow:auto`);
     const head = el('div', `position:sticky;top:0;z-index:1;padding:10px 14px;background:${GREEN};color:#fff;display:flex;align-items:center;border-radius:10px 10px 0 0`);
-    head.appendChild(el('div', 'flex:1;font-weight:700;font-size:14px', 'Mars Lead Form'));
+    head.appendChild(el('div', 'flex:1;font-weight:700;font-size:14px', 'Mars Lead Form ' + (typeof GM_info !== 'undefined' && GM_info.script ? 'v' + GM_info.script.version : '')));
     // Screen 2: a tab the team drags onto the other monitor; Check for Duplicate's tabs open in that window
     const s2Alive = () => Date.now() - GM_getValue('mlf_s2_hb', 0) < 15000;
     const s2Btn = el('button', 'border:1px solid rgba(255,255,255,.6);background:none;color:#fff;border-radius:6px;padding:3px 8px;font:600 11px Arial,sans-serif;cursor:pointer;margin-right:10px', '', { title: 'Open the Screen 2 tab, then drag it onto your other screen' });
@@ -1639,16 +1639,6 @@
       if (cr) await typeInto(cr, L.crossRef + (cr.value ? ' | ' + cr.value : '')); else problem(L, 'Cross Reference box not found - add ' + L.crossRef + ' by hand');
     }
 
-    const asg = f('Assign to');
-    await typeInto(asg, L.assign.slice(0, 10)); await sleep(900);
-    const isWho = t => t === L.assign || t.startsWith(L.assign + ' ') || t.startsWith(L.assign + '(');
-    const who = await waitFor(() => [...document.querySelectorAll('li,div,span,a')].filter(e => visible(e) && e.innerText && isWho(e.innerText.trim()))
-      .sort((x, y) => x.querySelectorAll('*').length - y.querySelectorAll('*').length)[0], 6000);
-    if (who) { fire(who); await sleep(700); }
-    if (who && !isWho(clean(asg.value))) { const rad = who.closest('li,.form-v3-radio') ; const lab2 = (rad && rad.querySelector('label,input')) || who; fire(lab2); await sleep(700); }
-    // if the list would not take it here, the Rep step on the job page assigns it afterwards - only report it if THAT fails too
-    if (!who || !isWho(clean(asg.value))) L.assignDeferred = true;
-
     setValue(f('Notes'), L.notesText);
     const start = new Date(L.start), end = new Date(L.end);
     let c = f('Appointment Date'), fp = null;
@@ -1659,6 +1649,26 @@
     setValue(f('Start Time'), hhmm(start)); f('Start Time').dispatchEvent(new Event('blur', { bubbles: true })); await sleep(500);
     setValue(f('End Time'), hhmm(end)); f('End Time').dispatchEvent(new Event('blur', { bubbles: true })); await sleep(500);
     if (f('Start Time').value !== hhmm(start) || f('End Time').value !== hhmm(end)) problem(L, 'Appointment times did not take - check them');
+    // ASSIGN TO goes LAST (after the date and time), tried up to 3 times - a lead saved without a rep lands in AccuLynx's Unassigned list
+    const isWho = t => t === L.assign || t.startsWith(L.assign + ' ') || t.startsWith(L.assign + '(');
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const asg = f('Assign to');
+      if (isWho(clean(asg.value || ''))) break;
+      await typeInto(asg, L.assign.slice(0, 10)); await sleep(900);
+      const who = await waitFor(() => [...document.querySelectorAll('li,div,span,a')].filter(e => visible(e) && e.innerText && isWho(e.innerText.trim()))
+        .sort((x, y) => x.querySelectorAll('*').length - y.querySelectorAll('*').length)[0], 6000);
+      if (who) { fire(who); await sleep(700); }
+      if (who && !isWho(clean(asg.value))) { const rad = who.closest('li,.form-v3-radio'); const lab2 = (rad && rad.querySelector('label,input')) || who; fire(lab2); await sleep(700); }
+      if (isWho(clean(f('Assign to').value || ''))) break;
+      await sleep(1200);
+    }
+    // if it still would not take, the job page assigns it right after saving (the verify step) - only reported if THAT fails too
+    if (!isWho(clean(f('Assign to').value || ''))) L.assignDeferred = true;
+    // last look before Save: the date and times must still be in the form (picking a rep can reset them)
+    if (!f('Appointment Date').value && fp) { fp.setDate(start, true); await sleep(800); }
+    if (!f('Appointment Date').value) throw new Error('the appointment date was lost before Save');
+    if (f('Start Time').value !== hhmm(start)) { setValue(f('Start Time'), hhmm(start)); f('Start Time').dispatchEvent(new Event('blur', { bubbles: true })); await sleep(400); }
+    if (f('End Time').value !== hhmm(end)) { setValue(f('End Time'), hhmm(end)); f('End Time').dispatchEvent(new Event('blur', { bubbles: true })); await sleep(400); }
     setValue(f('Notes'), L.notesText);
   }
 
@@ -2000,13 +2010,28 @@
         if (L.lsData || L.imageUrl) { try { const ls = L.lsData ? dataUrlToBlob(L.lsData) : await fetchBlob(L.imageUrl, 2); await uploadPhotos([new File([ls], L.last + '_leadsheet.jpg', { type: 'image/jpeg' })]); okAny = true; } catch (e) { problem(L, 'Lead sheet picture: ' + e.message + ' - add it by hand'); } }
         try { const ov = L.ovData ? dataUrlToBlob(L.ovData) : await getOverviewPhoto(L); await uploadPhotos([new File([ov], L.last + '_overview.jpg', { type: 'image/jpeg' })]); okAny = true; } catch (e) { problem(L, 'Overview picture: ' + e.message); }
         if (house && house.blob) { try { await sleep(1500); await uploadPhotos([new File([house.blob], L.last + '_house.jpg', { type: 'image/jpeg' })]); okAny = true; } catch (e) { problem(L, 'House picture: ' + e.message); } }
-        saveL(L);
-        return okAny ? go(L, 'location', '') : go(L, 'comments', '/communications');
+        L.photoOk = okAny; saveL(L);
+        return go(L, 'location', '');                                              // always: this step also VERIFIES the rep and the appointment
       }
       if (L.step === 'location') {
         if (!overview()) return go(L, 'location', '');
-        progress(L, 'setting the house picture…');
-        try { await setLocationPhoto(); } catch (e) { problem(L, e.message + ' - set the Location Info picture by hand'); }
+        await sleep(2500);
+        // VERIFY (safety net): a lead saved without its rep lands in AccuLynx's Unassigned list, or without its appointment - fix it here
+        if (L.plan.kind !== 'revive') {
+          progress(L, 'checking the rep and the appointment…');
+          try { await assignRep(L.assign); } catch (e) { problem(L, 'Assign to ' + L.assign + ': ' + e.message + ' - the lead may be Unassigned, assign it by hand'); }
+          const shown = () => { for (const dt of document.querySelectorAll('dt')) { if (dt.textContent.trim() !== 'Initial Appt:') continue; const t = dt.nextElementSibling ? clean(dt.nextElementSibling.textContent) : ''; if (t) return t; } return ''; };
+          const st = new Date(L.start), want = MONTHS[st.getMonth()] + ' ' + st.getDate() + ', ' + st.getFullYear();
+          await waitFor(() => shown(), 10000, 500);
+          if (shown() && !shown().startsWith(want)) {                          // (an empty box = page still drawing: do not touch a good appointment)
+            progress(L, 'setting the appointment (it did not save with the lead)…');
+            try { await setInitialAppt(L); } catch (e) { problem(L, 'Appointment: ' + e.message + ' - set it by hand'); }
+          }
+        }
+        if (L.photoOk) {
+          progress(L, 'setting the house picture…');
+          try { await setLocationPhoto(); } catch (e) { problem(L, e.message + ' - set the Location Info picture by hand'); }
+        }
         return go(L, 'comments', '/communications');
       }
       if (L.step === 'reopen') {
