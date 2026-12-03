@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.18.1
+// @version      1.18.2
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -851,6 +851,7 @@
     allRows.forEach((r) => CONFIG.REP_COLS.forEach((c) => {
       const addr = `${c}${r}`; const x = cell(addr); const id = jobIdOf(x.ln); if (!id || skipCell.has(addr)) return;
       const rep = reps.find((p) => p.col === c);
+      if (rep && rep.gone) return;                                 // Matt O / reps who left: not checked
       const evsAll = byRef[id] || [];
       const sameDay = evsAll.filter((e) => e.date === iso);
       const onRep = sameDay.filter((e) => rep && rep.calN && e.calN === rep.calN);
@@ -1021,7 +1022,8 @@
                 const rg = clean(x.t).match(/^(\d{1,4})-(\d{1,4})\s/);
                 const st = ls && ls.min !== null ? ls.min : (rg ? rangeTokToMin(rg[1]) : null);
                 const en = st === null ? null : (rg && rangeTokToMin(rg[2]) !== null ? rangeTokToMin(rg[2]) : st + CONFIG.LEAD_MIN + CONFIG.DRIVE_MIN);
-                const clash = st === null ? false : (ev.allDay || (ev.sMin < en && ev.eMin > st));
+                const sameItem = rg && st !== null && Math.abs(st - ev.sMin) < 15;   // "1130-1230 Marion a/r" written for the 11:30 "Check pickup" note = the same thing
+                const clash = st === null || sameItem ? false : (ev.allDay || (ev.sMin < en && ev.eMin > st));
                 if (clash) {
                   const lev = (ctx.byRef[jobIdOf(x.ln)] || []).find((e2) => e2.date === iso && e2.type === 2);
                   const who = lev ? (lev.createdBy ? ` The lead was booked by ${lev.createdBy}${lev.createdBy === 'Mars 2 (Confo)' || /^mars/i.test(lev.createdBy) ? ' (the office)' : ''}.` : '') : ' The lead is not on any AccuLynx calendar (deleted or never booked) - the cell is stale.';
@@ -1467,6 +1469,7 @@
     [...block.pool, ...slotRows].forEach((r) => CONFIG.REP_COLS.forEach((c) => {
       const addr = `${c}${r}`; const x = cell(addr);
       if (!clean(x.t) || plan.get(addr)) return;
+      if (slotRows.includes(r) && reps.some((p) => p.col === c && p.gone)) return;   // Matt O's own slots are not ours to recolor
       if (/^DO NOT FILL$/i.test(clean(x.t)) && !x.ln) { if (x.fg !== GRAY_DNF) plan.add(addr, { tcolor: 'dark gray 1' }, 'DO NOT FILL letters are gray, not black'); return; }
       if (/^TAKEN$/i.test(clean(x.t))) return;               // Lead Slots marks taken pool cells in bright red - keep them
       const want = textColorFor(x.bg, !!x.ln);
@@ -1864,7 +1867,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.18.1.');
+    ui.log('Script version 1.18.2.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
