@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Enter Lead (GroupMe → AccuLynx)
 // @namespace    amos-exteriors
-// @version      6.2.2
+// @version      6.2.3
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/enter-lead.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/enter-lead.user.js
 // @description  Adds an "Enter Lead" button under every lead message in GroupMe. Click it to enter THAT lead into AccuLynx (Needs Confirmed, notes, photo, comments) – v6: with the Mars Lead Form script installed it opens that form pre-filled for review instead and reply "entering" to the lead message, and comment "entered" when finished.
@@ -98,7 +98,7 @@
   function parseLead(text, repName) {
     text = deGhost(text).replace(/\b(\d{1,3}),(\d{3})\b(?!,\d)/g, "$1$2");   // "3,000 Main Street" → 3000
     const lines = text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-    const phoneRe = /(\(?\d{3}\)?[\s.\-]{0,3}\d{3}[\s.\-]{0,3}\d{4})/;
+    const phoneRe = /(?<!\d)(\(?\d{3}\)?[\s.\-]{0,3}\d{3}[\s.\-]{0,3}\d{4})(?!\d)/;
     const phoneLine = lines.findIndex(l => phoneRe.test(l));
     const streetLine = lines.findIndex(l => (/^\d+\s+[a-z0-9]/i.test(l) || /^p\.?\s?o\.?\s*box\s*\d+/i.test(l)) && !phoneRe.test(l));   // a PO Box counts as the street line
     if (phoneLine < 0 && streetLine > 0 && lines.length >= 3 && /\b(indiana|in)\b\.?\s*\d{5}|\b4\d{4}\b/i.test(text))
@@ -206,7 +206,7 @@
     // drop any header line GroupMe may leave in ("JI", "James Isaac12:36 PM") before flattening
     const flat = text.split(/\r?\n/).filter(l => l.trim() && !/^[A-Z]{1,3}$/.test(l.trim()) && !/^[a-z]{1,3}\d{1,2}$/i.test(l.trim()) && !/([A-Za-z)]\d{1,2}:\d{2}\s*[AP]M|Just now|Yesterday)\s*$/.test(l.trim()))
                      .join(' ').replace(/\s+/g, ' ').trim();
-    const phoneRe = /(\(?\d{3}\)?[\s.\-]{0,3}\d{3}[\s.\-]{0,3}\d{4})/;
+    const phoneRe = /(?<!\d)(\(?\d{3}\)?[\s.\-]{0,3}\d{3}[\s.\-]{0,3}\d{4})(?!\d)/;
     const phoneM = flat.match(phoneRe);
     // address = "<number> <words...> <City> Indiana <zip?>"  OR  "<number> <words> <StreetWord>"
     const addrM = flat.match(/\b(\d{2,6})\s+([A-Za-z0-9 .'\-]{3,80}?)\s+(Indiana|\bIN\b)\b\.?\s*(\d{5})?/i) ||
@@ -463,7 +463,11 @@
       if (b) return (b.getAttribute('aria-label') || b.innerText).replace(/\s*profile\s*$/i, '').trim();
       n = n.previousElementSibling;
     }
-    return '';
+    // a follow-up bubble from the same person has no name header of its own and no sibling to look back through:
+    // the sender is the nearest name header ABOVE it on the page
+    let last = null;
+    for (const b of document.querySelectorAll('[data-profile-button]')) { if (node.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_PRECEDING) last = b; else break; }
+    return last ? (last.getAttribute('aria-label') || last.innerText).replace(/\s*profile\s*$/i, '').trim() : '';
   }
   // the typed text block of a message (plain message OR caption typed with a photo).
   // Looks for GroupMe's text marker first; if missing, takes the biggest text block that isn't a quote/header.
