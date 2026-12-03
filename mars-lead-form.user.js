@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.10.1
+// @version      1.10.2
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -1141,7 +1141,7 @@
       const hb = GM_getValue('mlf_hb', 0);
       if (active && q[active] && Date.now() - hb < 4 * 60e3) return;          // still working
       if (active && q[active]) {                                               // the AccuLynx tab went quiet
-        setRecent(active, { msg: 'STOPPED in AccuLynx (tab closed or stuck) - check the job and finish by hand.', bad: true, t: Date.now() });
+        setRecent(active, { msg: 'STOPPED in AccuLynx (tab closed or stuck) - look for the job in AccuLynx BEFORE entering it again, then finish by hand.', bad: true, t: Date.now() });
         delete q[active]; GM_setValue('mlf_queue', q);
       }
       GM_deleteValue('mlf_active');
@@ -1972,6 +1972,8 @@
         if (!/^\/lead\/new/i.test(location.pathname)) return;
         progress(L, 'filling Create Lead…');
         await fillCreateLead(L);
+        // a tab that stalled and was declared STOPPED (or replaced by a re-run) must NOT save a second copy of the lead when it wakes up
+        if (!getL(id) || GM_getValue('mlf_active') !== id) { showNote('This lead was already stopped or re-run - not saving it again. You can close this tab.', true); return; }
         L.step = 'saved'; L.savedAt = Date.now(); saveL(L);
         const save = clickText('Save', document, 'button');
         if (!save || save.disabled) throw new Error('Save is greyed out - a required field is missing on Create Lead');
