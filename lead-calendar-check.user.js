@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.15.4
+// @version      1.15.5
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -1254,9 +1254,10 @@
       tg.forEach((a) => pgtTargets.add(a));
       if (tg.some(isPgt)) return;                                   // already in place
       const left = CONFIG.REP_COLS.map((c) => `${c}${r}`).filter(isPgt);
-      if (left.length !== 2 || tg.some((a) => plan.get(a) || (clean(cell(a).t) && cell(a).ln && false))) return;
+      if (left.length !== 2) return;
       left.forEach((src, i) => {
-        const t0 = cell(tg[i]);
+        const c0 = cell(tg[i]); const pq = plan.get(tg[i]);
+        const t0 = { t: pq && pq.text !== undefined ? pq.text : c0.t, ln: pq && pq.text !== undefined ? (pq.link || '') : c0.ln, bg: c0.bg };
         strayPgt.add(src);
         plan.add(src, { text: clean(t0.t), link: t0.ln || '', fill: t0.bg && !isWhiteBg(t0.bg) ? (PALETTE[t0.bg] || 'reset') : 'reset', tcolor: t0.ln ? SWATCH.LINKBLUE : SWATCH.BLACK, force: true }, `"PGT & Call 1st" was moved out of its place - "${clean(t0.t).slice(0, 20) || 'empty'}" goes back here`);
         plan.add(tg[i], { text: 'PGT & Call 1st', link: '', fill: 'cyan', tcolor: SWATCH.BLACK, force: true }, '"PGT & Call 1st" goes back to the two columns left of CANCELS');
