@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Enter Lead (GroupMe → AccuLynx)
 // @namespace    amos-exteriors
-// @version      6.2.1
+// @version      6.2.2
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/enter-lead.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/enter-lead.user.js
 // @description  Adds an "Enter Lead" button under every lead message in GroupMe. Click it to enter THAT lead into AccuLynx (Needs Confirmed, notes, photo, comments) – v6: with the Mars Lead Form script installed it opens that form pre-filled for review instead and reply "entering" to the lead message, and comment "entered" when finished.
@@ -318,6 +318,7 @@
               text.match(/(?<![\d-])(1[0-2]|0?[1-9])-([12]\d|3[01]|0?[1-9])-(\d{2,4})(?!\d)/) ||     // "11-17-26"
               text.match(/(?<![\d-])(1[0-2]|0?[1-9])-([12]\d|3[01]|0?[1-9])(?![\d-])()/);   // "11-7"
     if (!d) return null;
+    if (+d[1] > 12 || +d[2] > 31 || +d[1] < 1 || +d[2] < 1) return null;      // "13/9" is not a date (a typo): don't let JavaScript roll it into next year - treat as no date (CTS) and say so in the Notes
     const now = new Date();
     let yr = d[3] ? (+d[3] < 100 ? 2000 + +d[3] : +d[3]) : 0;
     if (yr && yr < now.getFullYear()) yr = 0;                      // a typo like "11-4-16" is not 2016 – use the next such date
@@ -566,7 +567,7 @@
     return { id: lead.id, chatId: lead.chatId, sender: lead.sender, raw: lead.raw === '(lead sheet photo – no typed lead)' ? '' : lead.raw,
       first: lead.photoOnly ? '' : lead.first, last: lead.photoOnly ? '' : lead.last, phone: lead.phone || '', email: lead.email || '', address: lead.address || '',
       productText: /^na$/i.test(lead.productText || '') ? '' : (lead.productText || ''), concerns, age: ageOf(lead),
-      notes: [(lead.phones2 || []).filter(p => p.num && !/wife|husband|\bmrs?\b/i.test(p.label || '')).length ? [{ num: lead.phone, label: lead.phoneLabel || '' }, ...(lead.phones2 || [])].filter(p => p.num).map(p => (p.label ? titleCase(p.label.replace(/[()]/g, '').replace(/:$/, '').trim()) + ': ' : '') + p.num.replace(/^(\d{3})(\d{3})(\d{4})$/, '$1-$2-$3')).join(' | ') : '', (lead.extra || []).filter(x => /\b(retired|home|mornings?|evenings?|afternoons?|weekends?|talk to|speak to|ask for|dog|gate|key)\b/i.test(x)).join(' '), noteBlock(lead)].filter(Boolean).join('. '),
+      notes: [(lead.phones2 || []).filter(p => p.num && !/wife|husband|\bmrs?\b/i.test(p.label || '')).length ? [{ num: lead.phone, label: lead.phoneLabel || '' }, ...(lead.phones2 || [])].filter(p => p.num).map(p => (p.label ? titleCase(p.label.replace(/[()]/g, '').replace(/:$/, '').trim()) + ': ' : '') + p.num.replace(/^(\d{3})(\d{3})(\d{4})$/, '$1-$2-$3')).join(' | ') : '', (lead.extra || []).filter(x => /\b(retired|home|mornings?|evenings?|afternoons?|weekends?|talk to|speak to|ask for|dog|gate|key)\b/i.test(x)).join(' '), noteBlock(lead), badDateNote(lead)].filter(Boolean).join('. '),
       mrs: line('Mrs:'), mr: line('Mr:'), apptDate, apptMin, cts, imageUrl: lead.imageUrl || '' };
   }
   // everything the rep wrote under a "Note" / "Notes:" heading goes into the form's Notes box, word for word
@@ -575,6 +576,12 @@
     const i = ls.findIndex(l => /^notes?\s*:?\s*$/i.test(l) || /^notes?\s*:\s*\S/.test(l));
     if (i < 0) return '';
     return [ls[i].replace(/^notes?\s*:?\s*/i, ''), ...ls.slice(i + 1)].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+  }
+  // "13/9@10": a date the rep typed that is not a real date -> the lead goes in as CTS and the Notes say what was written
+  function badDateNote(lead) {
+    const m = (lead.raw || '').match(/\b(\d{1,2})\/(\d{1,2})(?:\/\d{2,4})?(?:\s*[@at ]+\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)?)?/i);
+    if (!m || ((+m[1] <= 12 && +m[1] >= 1) && (+m[2] <= 31 && +m[2] >= 1))) return '';
+    return 'Appointment date unclear as written ("' + m[0].trim() + '") - confirm the day and time with the rep';
   }
   function handoffToForm(p) {
     const de = document.documentElement;
