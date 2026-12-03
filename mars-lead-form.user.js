@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.10.4
+// @version      1.10.5
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -1996,15 +1996,15 @@
         if (!save || save.disabled) throw new Error('Save is greyed out - a required field is missing on Create Lead');
         save.click();
         progress(L, 'saved, waiting for the job page…');
-        if (!(await waitFor(() => !/^\/lead\/new/i.test(location.pathname), 40000, 500))) {
+        if (!(await waitFor(() => /^\/jobs\/[0-9a-f-]{36}/i.test(location.pathname), 45000, 500))) {
           const err = [...document.querySelectorAll('.error,.field-validation-error,.form-v3-error,[class*=error]')].filter(visible).map(e => clean(e.textContent)).filter(Boolean).slice(0, 3).join(' / ');
-          throw new Error('Save did not go through' + (err ? ' (' + err + ')' : '') + ' - check the Create Lead page');
+          throw new Error('Save did not go through' + (err ? ' (' + err + ')' : '') + ' - look for the job in AccuLynx BEFORE entering it again');
         }
         return;
       }
       if (L.step === 'saved') {
+        if (!(await waitFor(() => /^\/jobs\/[0-9a-f-]{36}/i.test(location.pathname), 30000, 500))) throw new Error('the job page did not open after Save - look for the job in AccuLynx BEFORE entering it again');
         const m = location.pathname.match(/^\/jobs\/([0-9a-f-]{36})/i);
-        if (!m) return;
         await sleep(2500);
         if (!(await waitFor(() => bodyText().toLowerCase().includes(L.last.toLowerCase()), 30000, 500))) throw new Error('the new job page did not load after Save - look for the job in AccuLynx');
         L.jobId = m[1]; saveL(L);
