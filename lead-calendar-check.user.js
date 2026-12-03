@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.16.0
+// @version      1.16.1
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -1281,13 +1281,13 @@
       block.pool.forEach((r) => CONFIG.REP_COLS.forEach((c) => { const id = jobIdOf(effNow(`${c}${r}`).ln); if (id) inPool.add(id); }));
       slotRows.forEach((r, si) => CONFIG.REP_COLS.forEach((c) => {
         const a = `${c}${r}`; const e = effNow(a); const id = jobIdOf(e.ln);
-        if (!(e.green || e.white) || !id || !e.t || /paired|^\d{1,4}-\d{1,4}\s/i.test(e.t) || inPool.has(id)) return;
+        if (!e.green || !id || !e.t || /paired|^\d{1,4}-\d{1,4}\s/i.test(e.t) || inPool.has(id)) return;
         if (!(byRef[id] || []).some((q) => q.type === 2)) return;     // the link must be a customer appointment, not a task
         const ls = cellLeadStart(e.t); const row = block.pool[ls && ls.min !== null ? slotIndexFor(ls.min) : si];
         const target = CONFIG.REP_COLS.map((cc) => `${cc}${row}`).find((q) => { const x0 = cell(q); return (!plan.get(q) || strayPgt.has(q)) && !pgtTargets.has(q) && x0.bg !== PATRICK_BLUE && (!isFixedPool(x0) || strayPgt.has(q)) && (!clean(x0.t) || isDnf(x0) || strayPgt.has(q)); });
         if (!target) { report.left(`${label}: no free Lead Pool cell for the assigned lead "${e.t.slice(0, 30)}" (${a}).`); return; }
         inPool.add(id); poolAdded.add(row);
-        plan.add(target, { text: e.t, link: e.ln, fill: e.green ? SWATCH.LIME : SWATCH.WHITE, tcolor: SWATCH.LINKBLUE }, `Lead Pool copy of the lead in ${a} (every lead goes in the pool; lime = assigned by us)`);
+        plan.add(target, { text: e.t, link: e.ln, fill: SWATCH.LIME, tcolor: SWATCH.LINKBLUE }, `Lead Pool copy of the assigned lead in ${a} (lime = placed below)`);
       }));
     }
 
