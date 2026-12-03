@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.16.8
+// @version      1.16.9
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -1162,7 +1162,7 @@
             if (mtg) { plan.add(addr, { text: `${fmtTask(mtg.sMin)}-${fmtTask(mtg.eMin)} ${meetingWords(mtg.title)}`, fill: SWATCH.RED1, tcolor: SWATCH.WHITE, force: true }, `was SCHED OFF but AccuLynx says "${mtg.title}" - meeting wording`); return; }
           }
           // (c1) a "paired" this script wrote on a slot that a real off note (block, funeral, off ...) covers -> SCHED OFF
-          if (/^paired$/i.test(t) && ownCell) {
+          if (/^paired$/i.test(t) && !p0 && !ln) {
             const sl1 = CONFIG.SLOTS[slotRows.indexOf(rr)];
             const off1 = repEvents.find((e) => e.type === 1 && !e.ref && !/paired|riding|ride[\s-]?along|shadow/i.test(e.title) && /\boff\b|\bblock|unavailable|vacation|pto|day off|funeral|birthday|catch ?up/i.test(e.title) && (e.allDay || (e.sMin <= sl1.start + CONFIG.LEAD_MIN + CONFIG.DRIVE_MIN && e.eMin > sl1.start)));
             if (off1) { plan.add(addr, { text: 'SCHED OFF', fill: SWATCH.RED2, tcolor: SWATCH.BLACK, force: true }, `was paired but AccuLynx says "${off1.title}" - SCHED OFF`); return; }
@@ -1195,6 +1195,22 @@
           plan.add(B.a, { text: A.t, link: A.ln, fill: A.bg ? (PALETTE[A.bg] || 'reset') : 'reset', force: true }, `time order: ${A.t.split(' ')[0]} belongs after ${B.t.split(' ')[0]}`);
           const tmp = { ...A }; Object.assign(A, { t: B.t, ln: B.ln, bg: B.bg, min: B.min }); Object.assign(B, { t: tmp.t, ln: tmp.ln, bg: tmp.bg, min: tmp.min });
         }
+        // (g) a task parked in the gray note row goes into the next free slot, so nobody is booked over it (stays gray only when every slot is taken)
+        {
+          const noteA2 = `${rep.col}${block.note}`; const nx = cell(noteA2); const np = plan.get(noteA2);
+          const nt2 = clean(nx.t);
+          const rgn = nt2.match(/^(\d{1,4})-(\d{1,4})\s/);
+          if (!np && nx.ln && rgn) {
+            const stMin = rangeTokToMin(rgn[1]); const from = stMin === null ? 0 : slotIndexFor(stMin);
+            const order = [from, from + 1, from + 2, from - 1, from - 2].filter((k, ix, arr) => k >= 0 && k < slotRows.length && arr.indexOf(k) === ix);
+            const kF = order.find((k) => !leads[k].t && !plan.get(leads[k].a));
+            if (kF !== undefined) {
+              plan.add(leads[kF].a, { text: nt2, link: nx.ln, fill: SWATCH.RED1, tcolor: SWATCH.WHITE, force: true }, `task "${nt2.slice(0, 24)}" was parked in the gray note row; a slot is free, so it goes on the table`);
+              plan.add(noteA2, { text: '', link: '', fill: 'reset', force: true }, 'task moved into a free slot');
+              Object.assign(leads[kF], { t: nt2, ln: nx.ln, bg: COLORS.RED1, min: null });
+            }
+          }
+        }
         // (f) a lead sitting in the wrong time row (a 5:00 lead in the morning row ...) -> move it to its own row; a task in the way goes to the gray note row
         slotRows.forEach((rr, i) => {
           const L = leads[i]; if (!L || L.min === null || !L.t || /^\d{1,4}-\d/.test(L.t)) return;
@@ -1202,8 +1218,10 @@
           const D = leads[j]; const noteA = `${rep.col}${block.note}`;
           const mv = (to) => { plan.add(to, { text: L.t, link: L.ln, fill: L.bg ? (PALETTE[L.bg] || 'reset') : 'reset', force: true }, `lead ${L.t.split(' ')[0]} belongs in the ${CONFIG.SLOTS[j].name} row (was in ${CONFIG.SLOTS[i].name})`); plan.add(L.a, { text: '', link: '', fill: 'reset', force: true }, `lead moved to its own time row`); };
           if (!D.t && !plan.get(D.a)) { mv(D.a); Object.assign(D, { t: L.t, ln: L.ln, bg: L.bg, min: L.min }); Object.assign(L, { t: '', ln: '', bg: '', min: null }); }
-          else if (D.ln && /^\d{1,4}-\d{1,4}\s/.test(D.t) && !clean(cell(noteA).t) && !plan.get(noteA)) {
-            plan.add(noteA, { text: D.t, link: D.ln, tcolor: 'red' }, `task "${D.t.slice(0, 24)}" gives its slot to the lead and moves to the note row`);
+          else if (D.ln && /^\d{1,4}-\d{1,4}\s/.test(D.t) && ((!clean(cell(noteA).t) && !plan.get(noteA)) || leads.some((q, k) => k !== j && k !== i && !q.t && !plan.get(q.a)))) {
+            const kFree = [j + 1, j + 2, j - 1, j - 2].find((k) => k >= 0 && k < leads.length && k !== i && !leads[k].t && !plan.get(leads[k].a));
+            if (kFree !== undefined) { plan.add(leads[kFree].a, { text: D.t, link: D.ln, fill: SWATCH.RED1, tcolor: SWATCH.WHITE, force: true }, `task "${D.t.slice(0, 24)}" gives its slot to the lead and takes the next free slot (so nobody is scheduled over it)`); Object.assign(leads[kFree], { t: D.t, ln: D.ln, bg: COLORS.RED1, min: null }); }
+            else plan.add(noteA, { text: D.t, link: D.ln, tcolor: 'red' }, `task "${D.t.slice(0, 24)}" gives its slot to the lead and moves to the note row (no free slot)`);
             mv(D.a); Object.assign(D, { t: L.t, ln: L.ln, bg: L.bg, min: L.min }); Object.assign(L, { t: '', ln: '', bg: '', min: null });
           }
         });
@@ -1804,7 +1822,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.16.8.');
+    ui.log('Script version 1.16.9.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
