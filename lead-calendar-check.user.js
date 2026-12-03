@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.18.0
+// @version      1.18.1
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -1169,6 +1169,13 @@
             const place = PLACE_SHORT[normName(m[2])] || m[2];
             const legs = ev.legs || (t.match(/\b[12]L\b/i) || [''])[0];   // keep a 1L / 2L the office already wrote
             const want = `${m[1]} ${place} ${tail} ${legs}`.replace(/\s+/g, ' ').trim();
+            // only rewrite when nothing the office wrote is lost: every product (and any count like "5 windows") must survive; a capital letter alone is not worth a change
+            const canon = (w) => { w = w.toLowerCase(); if (/^roof/.test(w)) return 'roof'; if (/^gut/.test(w)) return 'gut'; if (/^sid|^hardie|^vinyl/.test(w)) return 'sid'; if (/^win/.test(w)) return 'win'; if (/^door/.test(w)) return 'door'; if (/^(sf|s\/f|soffit|fascia|sof|fas)$/.test(w)) return 'sf'; if (/^insul/.test(w)) return 'insul'; if (/^sky/.test(w)) return 'sky'; if (/^chim/.test(w)) return 'chim'; if (/^\d+$/.test(w)) return '#' + w; return ''; };
+            const prodSet = (str) => new Set(str.split(/[\s,\/]+/).map(canon).filter(Boolean));
+            const had = prodSet(m[3]), will = prodSet(String(tail));
+            const loses = [...had].some((k) => !will.has(k));
+            if (loses) { if (ev.product && !ev.isIns && ![...had].some((k) => will.has(k))) report.left(`${label} ${rep.name} ${addr} "${t}": AccuLynx lists "${ev.product}" - the table names a different product, left as is.`); return; }
+            if (want.toLowerCase() === t.toLowerCase()) return;
             if (want !== t) plan.add(addr, { text: want, link: ln }, 'office lead wording (product / 1L-2L)');
             return;
           }
@@ -1857,7 +1864,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.18.0.');
+    ui.log('Script version 1.18.1.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
