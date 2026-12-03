@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.16.4
+// @version      1.16.5
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -1050,7 +1050,8 @@
           // a SCHED OFF this script wrote itself needs a REAL off / sick / meeting note behind it (not customer names, ride-alongs or pairings)
           const realNote = (ev) => !/paired|pair w|riding|ride[\s-]?along|shadow/i.test(ev.title) && (/\bsick\b/i.test(ev.title) || CONFIG.MEETING_TITLES.test(ev.title) || CONFIG.IGNORE_TITLES.test(ev.title) || CONFIG.OFF_TITLES.test(ev.title) || /\bblock|catch ?up|funeral|birthday|unavailable|time off|off day/i.test(ev.title) || ev.allDay);
           const own = ctx.ownCells && ctx.ownCells.has(addr);
-          const backed = [...(own ? offEvents.filter(realNote) : offEvents), ...company].some((ev) => ev.allDay || (ev.sMin <= leadEnd && ev.eMin > leadStart));
+          const partial = (ev) => !ev.allDay && ev.sMin <= slot.start && ev.eMin <= slot.last && /\boff\b|unavailable|time off/i.test(ev.title);   // off ends before the slot's last start: slot still partly open
+          const backed = [...(own ? offEvents.filter((ev) => realNote(ev) && !partial(ev)) : offEvents), ...company].some((ev) => ev.allDay || (ev.sMin <= leadEnd && ev.eMin > leadStart));
           if (backed) return;
           // SCHED OFF / SICK the office wrote (GroupMe / paper calendar) that AccuLynx does not show = light blue "LOOK AT ME": nothing is cleared
           if ((isOffCell(x) || isSickCell) && !own) {
@@ -1186,6 +1187,13 @@
         }
       });
     }
+
+    // ---- E3d. routine early meetings this script once wrote in the note row are removed (script-written cells only, any day) ----
+    reps.forEach((rep) => {
+      const na = `${rep.col}${block.note}`; const x = cell(na);
+      if (!ctx.ownCells || !ctx.ownCells.has(na) || plan.get(na) || x.ln || !clean(x.t)) return;
+      if (/sales meeting|office meeting|manager meeting|check-?ins?|weekly|1 ?vs ?1|1:1/i.test(x.t)) plan.add(na, { text: '', fill: 'reset', force: true }, `routine meeting note "${x.t.slice(0, 26)}" is not kept on the Lead Table - removed`);
+    });
 
     // ---- E4. Gray note row: a note with nothing behind it in AccuLynx is removed (future days only) ----
     if (!past) {
@@ -1758,7 +1766,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.16.4.');
+    ui.log('Script version 1.16.5.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
