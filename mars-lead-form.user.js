@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.9.6
+// @version      1.9.7
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -165,10 +165,21 @@
     const q = new URLSearchParams({ format: 'json', addressdetails: '1', limit: '1', countrycodes: 'us' });
     if (ad.street) q.set('street', ad.street); if (ad.city) q.set('city', ad.city); if (ad.zip) q.set('postalcode', ad.zip); q.set('state', 'Indiana');
     const r = await gm({ method: 'GET', url: 'https://nominatim.openstreetmap.org/search?' + q });
-    const h = JSON.parse(r.responseText)[0];
+    let h = JSON.parse(r.responseText)[0];
+    // not found by street: fall back to the town + ZIP, then the ZIP alone (approximate - the form says so), so a street the map does not know is not a dead end
+    if (!h && (ad.city || ad.zip)) {
+      for (const q2 of [{ city: ad.city, postalcode: ad.zip }, { postalcode: ad.zip }, { city: ad.city }]) {
+        if (!Object.values(q2).some(Boolean)) continue;
+        const u = new URLSearchParams({ format: 'json', addressdetails: '1', limit: '1', countrycodes: 'us', state: 'Indiana' });
+        for (const [k, v] of Object.entries(q2)) if (v) u.set(k, v);
+        try { const r2 = await gm({ method: 'GET', url: 'https://nominatim.openstreetmap.org/search?' + u }); h = JSON.parse(r2.responseText)[0]; } catch (e) { h = null; }
+        if (h) { h.approx = true; break; }
+        await sleep(1100);
+      }
+    }
     if (!h) throw new Error('address not found on the map - check the spelling, city and zip');
     const a = h.address || {};
-    return { lat: +h.lat, lon: +h.lon, city: titleCase(a.city || a.town || a.village || ad.city || ''), zip: a.postcode || ad.zip, matched: h.display_name, exact: !!a.house_number };
+    return { lat: +h.lat, lon: +h.lon, city: titleCase(a.city || a.town || a.village || ad.city || ''), zip: a.postcode || ad.zip, matched: h.display_name, exact: !h.approx && !!a.house_number };
   }
 
   /* ===================== SERVICE AREA (map linked on the Lead Table) ===================== */

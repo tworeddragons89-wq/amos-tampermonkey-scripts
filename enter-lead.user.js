@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Enter Lead (GroupMe → AccuLynx)
 // @namespace    amos-exteriors
-// @version      6.2.0
+// @version      6.2.1
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/enter-lead.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/enter-lead.user.js
 // @description  Adds an "Enter Lead" button under every lead message in GroupMe. Click it to enter THAT lead into AccuLynx (Needs Confirmed, notes, photo, comments) – v6: with the Mars Lead Form script installed it opens that form pre-filled for review instead and reply "entering" to the lead message, and comment "entered" when finished.
@@ -204,7 +204,7 @@
   function parseDictatedLead(text, repName) {
     text = deGhost(text).replace(/\b(\d{1,3}),(\d{3})\b(?!,\d)/g, "$1$2");   // "3,000 Main Street" → 3000
     // drop any header line GroupMe may leave in ("JI", "James Isaac12:36 PM") before flattening
-    const flat = text.split(/\r?\n/).filter(l => l.trim() && !/^[A-Z]{1,3}$/.test(l.trim()) && !/^[a-z]{1,3}\d{1,2}$/i.test(l.trim()) && !/(\d{1,2}:\d{2}\s*[AP]M|Just now|Yesterday)\s*$/i.test(l.trim()))
+    const flat = text.split(/\r?\n/).filter(l => l.trim() && !/^[A-Z]{1,3}$/.test(l.trim()) && !/^[a-z]{1,3}\d{1,2}$/i.test(l.trim()) && !/([A-Za-z)]\d{1,2}:\d{2}\s*[AP]M|Just now|Yesterday)\s*$/.test(l.trim()))
                      .join(' ').replace(/\s+/g, ' ').trim();
     const phoneRe = /(\(?\d{3}\)?[\s.\-]{0,3}\d{3}[\s.\-]{0,3}\d{4})/;
     const phoneM = flat.match(phoneRe);
@@ -483,7 +483,7 @@
     const skip = [...c.querySelectorAll('[data-reply-quote-content],[data-message-reply],[data-profile-button]')].map(x => x.innerText.trim()).filter(Boolean);
     let text = c.innerText;
     for (const q of skip) text = text.replace(q, '');
-    return text.split('\n').map(l => l.trim()).filter(l => l && !/(\d{1,2}:\d{2}\s*(AM|PM)|Just now|Yesterday)$/i.test(l)).join('\n');
+    return text.split('\n').map(l => l.trim()).filter(l => l && !/([A-Za-z)]\d{1,2}:\d{2}\s*(AM|PM)|Just now|Yesterday)$/.test(l)).join('\n');   // only GroupMe's header ("Tim Robinson9:47 AM", "...Just now") - NOT a typed time such as "10:00 am"
   }
   function gmImage(node) {
     const img = [...node.querySelectorAll('img')].find(i => /m\.groupme\.com\/uploads|i\.groupme\.com\/\d+x\d+/.test(i.src) &&
@@ -566,8 +566,15 @@
     return { id: lead.id, chatId: lead.chatId, sender: lead.sender, raw: lead.raw === '(lead sheet photo – no typed lead)' ? '' : lead.raw,
       first: lead.photoOnly ? '' : lead.first, last: lead.photoOnly ? '' : lead.last, phone: lead.phone || '', email: lead.email || '', address: lead.address || '',
       productText: /^na$/i.test(lead.productText || '') ? '' : (lead.productText || ''), concerns, age: ageOf(lead),
-      notes: [(lead.phones2 || []).filter(p => p.num && !/wife|husband|\bmrs?\b/i.test(p.label || '')).length ? [{ num: lead.phone, label: lead.phoneLabel || '' }, ...(lead.phones2 || [])].filter(p => p.num).map(p => (p.label ? titleCase(p.label.replace(/[()]/g, '').replace(/:$/, '').trim()) + ': ' : '') + p.num.replace(/^(\d{3})(\d{3})(\d{4})$/, '$1-$2-$3')).join(' | ') : '', (lead.extra || []).filter(x => /\b(retired|home|mornings?|evenings?|afternoons?|weekends?|talk to|speak to|ask for|dog|gate|key)\b/i.test(x)).join(' ')].filter(Boolean).join('. '),
+      notes: [(lead.phones2 || []).filter(p => p.num && !/wife|husband|\bmrs?\b/i.test(p.label || '')).length ? [{ num: lead.phone, label: lead.phoneLabel || '' }, ...(lead.phones2 || [])].filter(p => p.num).map(p => (p.label ? titleCase(p.label.replace(/[()]/g, '').replace(/:$/, '').trim()) + ': ' : '') + p.num.replace(/^(\d{3})(\d{3})(\d{4})$/, '$1-$2-$3')).join(' | ') : '', (lead.extra || []).filter(x => /\b(retired|home|mornings?|evenings?|afternoons?|weekends?|talk to|speak to|ask for|dog|gate|key)\b/i.test(x)).join(' '), noteBlock(lead)].filter(Boolean).join('. '),
       mrs: line('Mrs:'), mr: line('Mr:'), apptDate, apptMin, cts, imageUrl: lead.imageUrl || '' };
+  }
+  // everything the rep wrote under a "Note" / "Notes:" heading goes into the form's Notes box, word for word
+  function noteBlock(lead) {
+    const ls = (lead.raw || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const i = ls.findIndex(l => /^notes?\s*:?\s*$/i.test(l) || /^notes?\s*:\s*\S/.test(l));
+    if (i < 0) return '';
+    return [ls[i].replace(/^notes?\s*:?\s*/i, ''), ...ls.slice(i + 1)].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
   }
   function handoffToForm(p) {
     const de = document.documentElement;
