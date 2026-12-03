@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.16.6
+// @version      1.16.7
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -1167,6 +1167,16 @@
             const off1 = repEvents.find((e) => e.type === 1 && !e.ref && !/paired|riding|ride[\s-]?along|shadow/i.test(e.title) && /\boff\b|\bblock|unavailable|vacation|pto|day off|funeral|birthday|catch ?up/i.test(e.title) && (e.allDay || (e.sMin <= sl1.start + CONFIG.LEAD_MIN + CONFIG.DRIVE_MIN && e.eMin > sl1.start)));
             if (off1) { plan.add(addr, { text: 'SCHED OFF', fill: SWATCH.RED2, tcolor: SWATCH.BLACK, force: true }, `was paired but AccuLynx says "${off1.title}" - SCHED OFF`); return; }
           }
+          // (c0b) a plain AccuLynx note copied word for word into several slots by an earlier run -> written once as a task range
+          if (!p0 && !ln) {
+            const pn = repEvents.find((e) => e.type === 1 && !e.ref && !e.allDay && e.title === t && !/\bsick\b|paired|riding|ride[\s-]?along|shadow/i.test(e.title) && !CONFIG.MEETING_TITLES.test(e.title) && !CONFIG.OFF_TITLES.test(e.title));
+            if (pn) {
+              const first = CONFIG.SLOTS.findIndex((sl2) => pn.sMin <= sl2.start + CONFIG.LEAD_MIN + CONFIG.DRIVE_MIN && pn.eMin > sl2.start);
+              if (slotRows.indexOf(rr) === first) plan.add(addr, { text: `${fmtTask(pn.sMin)}-${fmtTask(pn.eMin)} ${pn.title}`.slice(0, 40).trim(), fill: SWATCH.RED1, tcolor: SWATCH.WHITE, force: true }, `plain note "${pn.title.slice(0, 24)}" written as a task range`);
+              else plan.add(addr, { text: '', fill: 'reset', force: true }, `plain note "${pn.title.slice(0, 24)}" was repeated in this slot - removed`);
+              return;
+            }
+          }
           // (c) off / sick / meeting cells written from an AccuLynx title
           const ev = repEvents.find((e) => e.type === 1 && !e.ref && !/paired|riding|ride[\s-]?along|shadow/i.test(e.title) && (/\bsick\b/i.test(e.title) || CONFIG.MEETING_TITLES.test(e.title) || CONFIG.OFF_TITLES.test(e.title)) && (t === e.title || t.endsWith(' ' + e.title) || t === `${fmtTask(e.sMin)}-${fmtTask(e.eMin)} ${e.title}`.slice(0, 60)));
           if (!ev) return;
@@ -1191,8 +1201,10 @@
     // ---- E3d. routine early meetings this script once wrote in the note row are removed (script-written cells only, any day) ----
     reps.forEach((rep) => {
       const na = `${rep.col}${block.note}`; const x = cell(na);
-      if (!ctx.ownCells || !ctx.ownCells.has(na) || plan.get(na) || x.ln || !clean(x.t)) return;
-      if (/sales meeting|office meeting|manager meeting|check-?ins?|weekly|1 ?vs ?1|1:1/i.test(x.t)) plan.add(na, { text: '', fill: 'reset', force: true }, `routine meeting note "${x.t.slice(0, 26)}" is not kept on the Lead Table - removed`);
+      if (plan.get(na) || x.ln || !clean(x.t)) return;
+      const tl = clean(x.t).toLowerCase();
+      const fromAcc = dayEvents.some((ev) => ev.calN === rep.calN && ev.type === 1 && !ev.ref && /sales meeting|office meeting|manager meeting|check-?ins?|weekly|1 ?vs ?1|1:1/i.test(ev.title) && tl.startsWith(`${fmtTask(ev.sMin)}-${fmtTask(ev.eMin)} ${ev.title}`.toLowerCase().slice(0, 40).trim()));
+      if (fromAcc) plan.add(na, { text: '', fill: 'reset', force: true }, `routine meeting note "${x.t.slice(0, 26)}" is not kept on the Lead Table - removed`);
     });
 
     // ---- E4. Gray note row: a note with nothing behind it in AccuLynx is removed (future days only) ----
@@ -1374,11 +1386,11 @@
       const m = t.match(/^paired w\/\s*(\S+)/i); if (!m) return;
       const owners = reps.filter((q) => q.name.toLowerCase() === m[1].toLowerCase()); if (owners.length !== 1) return;
       const hdr = cell(`${owners[0].col}${block.names}`).bg;
-      if (!hdr || isWhiteBg(hdr) || !PALETTE[hdr]) return;
+      if (!hdr || isWhiteBg(hdr)) return;
       const curBg = p0 && p0.fill ? (p0.fill === 'reset' ? '' : hexOfSwatch(p0.fill)) : x.bg;
       if (curBg === hdr || curBg === COLORS.YELLOW) return;
       const linked = p0 && p0.text !== undefined ? !!p0.link : !!x.ln;
-      plan.add(addr, { fill: PALETTE[hdr], tcolor: textColorFor(hdr, linked), force: true }, `paired w/ ${owners[0].name}: cell takes ${owners[0].name}'s column color`);
+      plan.add(addr, { fill: PALETTE[hdr] || hdr, tcolor: textColorFor(hdr, linked), force: true }, `paired w/ ${owners[0].name}: cell takes ${owners[0].name}'s column color`);
     }));
 
     // ---- G0. wrong text colors: white letters anywhere except dark red or Patrick's blue ----
@@ -1659,7 +1671,7 @@
       });
     });
   }
-  function hexOfSwatch(name) { const e = Object.entries(PALETTE).find(([, n]) => n === name); return e ? e[0] : ''; }
+  function hexOfSwatch(name) { if (/^#[0-9a-f]{6}$/i.test(name || '')) return name.toLowerCase(); const e = Object.entries(PALETTE).find(([, n]) => n === name); return e ? e[0] : ''; }
   function describe(p) {
     const parts = [];
     if (p.text !== undefined) parts.push(`text "${p.text}"${p.link ? ' (linked)' : ''}`);
@@ -1780,7 +1792,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.16.6.');
+    ui.log('Script version 1.16.7.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
