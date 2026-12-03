@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.15.5
+// @version      1.16.0
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -1027,7 +1027,7 @@
     }
 
     // ---- E2. SCHED OFF on the sheet but AccuLynx shows the rep open -> clear the cell (future days only) ----
-    if (!past) {
+    {
       reps.forEach((rep) => {
         if (!rep.calN) return;
         const offEvents = dayEvents.filter((e) => e.calN === rep.calN && e.type === 1 && !e.ref);
@@ -1035,8 +1035,10 @@
           const addr = `${rep.col}${r}`; const x = cell(addr);
           if (plan.get(addr) || x.ln) return;
           const isRed2 = x.bg === COLORS.RED2;
-          if (!isOffCell(x) && !isRed2) return;
+          const isSickCell = !x.ln && /^SICK\b/i.test(clean(x.t));
+          if (!isOffCell(x) && !isRed2 && !isSickCell) return;
           if (/SELF\s*GEN/i.test(x.t)) return;               // the only exception
+          if (past && !(isOffCell(x) || isSickCell)) return;
           const slot = CONFIG.SLOTS[i];
           const leadStart = slot.start, leadEnd = slot.last + CONFIG.LEAD_MIN + CONFIG.DRIVE_MIN;
           // company-wide meetings (e.g. "NO LEADS! Sales Meeting" on an office calendar) back everyone
@@ -1046,6 +1048,13 @@
           const own = ctx.ownCells && ctx.ownCells.has(addr);
           const backed = [...(own ? offEvents.filter(realNote) : offEvents), ...company].some((ev) => ev.allDay || (ev.sMin <= leadEnd && ev.eMin > leadStart));
           if (backed) return;
+          // SCHED OFF / SICK the office wrote (GroupMe / paper calendar) that AccuLynx does not show = light blue "LOOK AT ME": nothing is cleared
+          if ((isOffCell(x) || isSickCell) && !own) {
+            if (x.bg !== COLORS.CYAN) plan.add(addr, { fill: 'cyan', tcolor: SWATCH.BLACK, force: true }, `sheet says "${clean(x.t)}" for ${rep.name} but AccuLynx has no off time - light blue (LOOK AT ME)`);
+            report.left(`${label}: ${rep.name} "${clean(x.t)}" (${addr}) is not on AccuLynx - marked light blue.`);
+            return;
+          }
+          if (past) return;
           const isPatrick = rep.cfg && /patrick murphy/i.test(rep.cfg.cal);
           if (rep.manager) plan.add(addr, { text: 'paired', fill: 'reset', tcolor: SWATCH.BLACK }, `sheet said "${x.t}" but AccuLynx shows ${rep.name} open - manager slot set to paired`);
           else plan.add(addr, { text: '', fill: isPatrick ? 'blue' : 'reset' }, `sheet said "${x.t}" but AccuLynx shows ${rep.name} open - cell opened`);
@@ -1267,17 +1276,18 @@
     // ---- H2b. Lead Pool copies: every assigned (pastel green) lead in a rep slot needs a lime copy in the Lead Pool, any day ----
     const poolAdded = new Set(); strayPgt.forEach((a) => poolAdded.add(block.pool.find((r) => a.endsWith(String(r)) && /^[A-Z]+$/.test(a.slice(0, a.length - String(r).length))) ));
     {
-      const effNow = (a) => { const x = cell(a); const p0 = plan.get(a); return { t: p0 && p0.text !== undefined ? clean(p0.text) : clean(x.t), ln: p0 && p0.text !== undefined ? (p0.link || '') : x.ln, green: p0 && p0.fill ? p0.fill === SWATCH.GREEN : x.bg === COLORS.GREEN }; };
+      const effNow = (a) => { const x = cell(a); const p0 = plan.get(a); return { t: p0 && p0.text !== undefined ? clean(p0.text) : clean(x.t), ln: p0 && p0.text !== undefined ? (p0.link || '') : x.ln, green: p0 && p0.fill ? p0.fill === SWATCH.GREEN : x.bg === COLORS.GREEN, white: p0 && p0.fill ? p0.fill === SWATCH.WHITE : isWhiteBg(x.bg) }; };
       const inPool = new Set();
       block.pool.forEach((r) => CONFIG.REP_COLS.forEach((c) => { const id = jobIdOf(effNow(`${c}${r}`).ln); if (id) inPool.add(id); }));
       slotRows.forEach((r, si) => CONFIG.REP_COLS.forEach((c) => {
         const a = `${c}${r}`; const e = effNow(a); const id = jobIdOf(e.ln);
-        if (!e.green || !id || !e.t || /paired/i.test(e.t) || inPool.has(id)) return;
+        if (!(e.green || e.white) || !id || !e.t || /paired|^\d{1,4}-\d{1,4}\s/i.test(e.t) || inPool.has(id)) return;
+        if (!(byRef[id] || []).some((q) => q.type === 2)) return;     // the link must be a customer appointment, not a task
         const ls = cellLeadStart(e.t); const row = block.pool[ls && ls.min !== null ? slotIndexFor(ls.min) : si];
         const target = CONFIG.REP_COLS.map((cc) => `${cc}${row}`).find((q) => { const x0 = cell(q); return (!plan.get(q) || strayPgt.has(q)) && !pgtTargets.has(q) && x0.bg !== PATRICK_BLUE && (!isFixedPool(x0) || strayPgt.has(q)) && (!clean(x0.t) || isDnf(x0) || strayPgt.has(q)); });
         if (!target) { report.left(`${label}: no free Lead Pool cell for the assigned lead "${e.t.slice(0, 30)}" (${a}).`); return; }
         inPool.add(id); poolAdded.add(row);
-        plan.add(target, { text: e.t, link: e.ln, fill: SWATCH.LIME, tcolor: SWATCH.LINKBLUE }, `Lead Pool copy of the assigned lead in ${a} (lime = placed below)`);
+        plan.add(target, { text: e.t, link: e.ln, fill: e.green ? SWATCH.LIME : SWATCH.WHITE, tcolor: SWATCH.LINKBLUE }, `Lead Pool copy of the lead in ${a} (every lead goes in the pool; lime = assigned by us)`);
       }));
     }
 
