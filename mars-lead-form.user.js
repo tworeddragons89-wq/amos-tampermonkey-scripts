@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.10.0
+// @version      1.10.1
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -1202,7 +1202,7 @@
       if (!p || !p.id) return;
       curPrefill = p;
       const prods = PROD_RE.filter(([, re]) => re.test(p.productText || '')).map(x => x[0]);
-      setForm({ first: p.first, last: p.last, phone: p.phone, email: p.email, address: p.address, products: prods, productOther: [...(prods.length ? [] : [p.productText || '']), ...OTHER_RE.filter(re => re.test(p.raw || '')).map(re => ((p.raw.match(re) || [''])[0]).replace(/^./, c => c.toUpperCase()))].filter(Boolean).join(', '),
+      setForm({ first: p.first, last: p.last, phone: p.phone, email: p.email, address: p.address, products: prods, productOther: [...(prods.length ? [] : [p.productText || (/[a-z]/i.test(p.raw || '') && !OTHER_RE.some(re => re.test(p.raw || '')) ? 'Not stated on lead' : '')]), ...OTHER_RE.filter(re => re.test(p.raw || '')).map(re => ((p.raw.match(re) || [''])[0]).replace(/^./, c => c.toUpperCase()))].filter(Boolean).join(', '),
         concerns: p.concerns, age: p.age, mrs: p.mrs, mr: p.mr, notes: p.notes || '', workType: 'Retail', assign: 'Needs Confirmed',
         apptDate: p.apptDate, apptMin: p.apptMin, cts: !!p.cts });
       panel.style.display = 'block'; place();
