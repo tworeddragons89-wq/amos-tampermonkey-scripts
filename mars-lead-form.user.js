@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.10.3
+// @version      1.10.4
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -1155,7 +1155,7 @@
       const L = q[next];
       // a lead sent from an AccuLynx Create New Lead page is entered IN THAT SAME TAB (no extra tab); other tabs leave it alone unless that tab vanished
       if (L.viaTab && L.viaTab !== me && Date.now() - L.queuedAt < 90000) return;
-      GM_setValue('mlf_active', next); GM_setValue('mlf_hb', Date.now());
+      GM_deleteValue('mlf_claim_' + next); GM_setValue('mlf_active', next); GM_setValue('mlf_hb', Date.now());
       const url = L.plan.kind === 'revive'
         ? `https://my.acculynx.com/jobs/${L.plan.jobId}${L.plan.dead ? '/settings' : ''}#mlf=${next}`
         : `https://my.acculynx.com/Lead/New#mlf=${next}`;
@@ -1909,6 +1909,7 @@
   async function assignRep(want) {
     const label = () => { const e = document.querySelector('.job-rep-wrapper .rep-name'); return e ? clean(e.textContent) : ''; };
     const isWho = t => t === want || t.startsWith(want + ' ') || t.startsWith(want + '(');
+    await waitFor(() => label(), 12000, 400);                                  // let the page draw the rep name first
     if (isWho(label())) return;
     const wrap = document.querySelector('.job-rep-wrapper');
     const toggle = wrap && wrap.querySelector('button.no-focus-outline');
@@ -1965,12 +1966,14 @@
   }
 
   /* ---------- the step machine ---------- */
-  let busy = false;
+  let busy = false, rerun = false;
+  let TAB = null; try { TAB = sessionStorage.getItem('mlfTab'); if (!TAB) { TAB = Math.random().toString(36).slice(2); sessionStorage.setItem('mlfTab', TAB); } } catch (e) { TAB = Math.random().toString(36).slice(2); }
   async function run() {
-    if (busy) return;
+    if (busy) { rerun = true; return; }                                   // a page change while busy is remembered, not dropped
     const id = myLead(); if (!id) return;
     const L = getL(id); if (!L) return;
     busy = true;
+    const hbTimer = setInterval(() => GM_setValue('mlf_hb', Date.now()), 15000);   // alive while a step is running (every wait inside has a time limit)
     try {
       GM_setValue('mlf_hb', Date.now());
       if (!L.step) L.step = L.plan.kind === 'revive' ? (L.plan.dead ? 'reopen' : 'appt') : 'form';
@@ -1980,22 +1983,30 @@
 
       if (L.step === 'form') {
         if (!/^\/lead\/new/i.test(location.pathname)) return;
+        // only ONE tab may enter a lead (a slow-loading tab plus the 20-second re-open would otherwise create two jobs)
+        const claim = GM_getValue('mlf_claim_' + id, null);
+        if (claim && claim !== TAB) { showNote('Another tab is already entering this lead - leaving it alone. You can close this tab.', true); return; }
+        GM_setValue('mlf_claim_' + id, TAB);
         progress(L, 'filling Create Lead…');
         await fillCreateLead(L);
         // a tab that stalled and was declared STOPPED (or replaced by a re-run) must NOT save a second copy of the lead when it wakes up
-        if (!getL(id) || GM_getValue('mlf_active') !== id) { showNote('This lead was already stopped or re-run - not saving it again. You can close this tab.', true); return; }
+        if (!getL(id) || GM_getValue('mlf_active') !== id || GM_getValue('mlf_claim_' + id) !== TAB) { showNote('This lead was already stopped or re-run - not saving it again. You can close this tab.', true); return; }
         L.step = 'saved'; L.savedAt = Date.now(); saveL(L);
         const save = clickText('Save', document, 'button');
         if (!save || save.disabled) throw new Error('Save is greyed out - a required field is missing on Create Lead');
         save.click();
         progress(L, 'saved, waiting for the job page…');
+        if (!(await waitFor(() => !/^\/lead\/new/i.test(location.pathname), 40000, 500))) {
+          const err = [...document.querySelectorAll('.error,.field-validation-error,.form-v3-error,[class*=error]')].filter(visible).map(e => clean(e.textContent)).filter(Boolean).slice(0, 3).join(' / ');
+          throw new Error('Save did not go through' + (err ? ' (' + err + ')' : '') + ' - check the Create Lead page');
+        }
         return;
       }
       if (L.step === 'saved') {
         const m = location.pathname.match(/^\/jobs\/([0-9a-f-]{36})/i);
         if (!m) return;
         await sleep(2500);
-        if (!bodyText().toLowerCase().includes(L.last.toLowerCase())) return;
+        if (!(await waitFor(() => bodyText().toLowerCase().includes(L.last.toLowerCase()), 30000, 500))) throw new Error('the new job page did not load after Save - look for the job in AccuLynx');
         L.jobId = m[1]; saveL(L);
         progress(L, 'lead created - adding pictures…');
         return go(L, 'photos', '/jobphotos');
@@ -2023,7 +2034,8 @@
           const shown = () => { for (const dt of document.querySelectorAll('dt')) { if (dt.textContent.trim() !== 'Initial Appt:') continue; const t = dt.nextElementSibling ? clean(dt.nextElementSibling.textContent) : ''; if (t) return t; } return ''; };
           const st = new Date(L.start), want = MONTHS[st.getMonth()] + ' ' + st.getDate() + ', ' + st.getFullYear();
           await waitFor(() => shown(), 10000, 500);
-          if (shown() && !shown().startsWith(want)) {                          // (an empty box = page still drawing: do not touch a good appointment)
+          const wantTimes = clock(L.startMin) + ' - ' + clock(L.endMin);
+          if (shown() && (!shown().startsWith(want) || !shown().replace(/\s+/g, ' ').includes(wantTimes))) {                          // (an empty box = page still drawing: do not touch a good appointment)
             progress(L, 'setting the appointment (it did not save with the lead)…');
             try { await setInitialAppt(L); } catch (e) { problem(L, 'Appointment: ' + e.message + ' - set it by hand'); }
           }
@@ -2127,7 +2139,7 @@
       const q = GM_getValue('mlf_queue', {}); delete q[L.id]; GM_setValue('mlf_queue', q);
       GM_deleteValue('mlf_active');
       if (L.viaTab) backToForm();
-    } finally { busy = false; }
+    } finally { clearInterval(hbTimer); busy = false; if (rerun) { rerun = false; setTimeout(run, 300); } }
   }
   run();
   let lastHref = location.href;
