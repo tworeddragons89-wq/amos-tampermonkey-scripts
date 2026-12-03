@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.16.1
+// @version      1.16.2
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -966,7 +966,7 @@
     });
 
     // ---- E. off times / limits -> block slots; meetings -> note row (not for past days) ----
-    if (!past) {
+    if (!past || ctx.includePast) {
       const late = ctx.afterTuesday;
       reps.forEach((rep) => {
         if (!rep.calN) return;
@@ -1038,7 +1038,7 @@
           const isSickCell = !x.ln && /^SICK\b/i.test(clean(x.t));
           if (!isOffCell(x) && !isRed2 && !isSickCell) return;
           if (/SELF\s*GEN/i.test(x.t)) return;               // the only exception
-          if (past && !(isOffCell(x) || isSickCell)) return;
+          if (past && !ctx.includePast && !(isOffCell(x) || isSickCell)) return;
           const slot = CONFIG.SLOTS[i];
           const leadStart = slot.start, leadEnd = slot.last + CONFIG.LEAD_MIN + CONFIG.DRIVE_MIN;
           // company-wide meetings (e.g. "NO LEADS! Sales Meeting" on an office calendar) back everyone
@@ -1054,7 +1054,7 @@
             report.left(`${label}: ${rep.name} "${clean(x.t)}" (${addr}) is not on AccuLynx - marked light blue.`);
             return;
           }
-          if (past) return;
+          if (past && !ctx.includePast) return;
           const isPatrick = rep.cfg && /patrick murphy/i.test(rep.cfg.cal);
           if (rep.manager) plan.add(addr, { text: 'paired', fill: 'reset', tcolor: SWATCH.BLACK }, `sheet said "${x.t}" but AccuLynx shows ${rep.name} open - manager slot set to paired`);
           else plan.add(addr, { text: '', fill: isPatrick ? 'blue' : 'reset' }, `sheet said "${x.t}" but AccuLynx shows ${rep.name} open - cell opened`);
@@ -1109,7 +1109,7 @@
     }));
 
     // ---- E3c. Bring cells this script wrote earlier up to the office format (only script-style wording is touched) ----
-    if (!past) {
+    if (!past || ctx.includePast) {
       const PROD_WORD = /^(roof|siding|sid|gutters|gut|windows|win|door|doors|s\/f|sf|insulation|insul|skylights|sky|chimney|\d+|,)$/i;
       reps.forEach((rep) => {
         if (!rep.calN) return;
@@ -1528,7 +1528,7 @@
       const ownKey = `lcc_own:${SSID}:${gid}`;
       const ownCells = new Set(GM_getValue(ownKey, []));
       const tuesdayBefore = addDays(weekMonday, -6); tuesdayBefore.setHours(23, 59, 59, 999);
-      const ctx = { cells, events, reps, byRef: byRefFull, plan: makePlan(cells), report, placedRefs: new Set(), flagsSeen: new Set(), ownCells, afterTuesday: new Date() > tuesdayBefore, fillPast: opts.fillPast };
+      const ctx = { cells, events, reps, byRef: byRefFull, plan: makePlan(cells), report, placedRefs: new Set(), flagsSeen: new Set(), ownCells, afterTuesday: new Date() > tuesdayBefore, fillPast: opts.fillPast, includePast: opts.includePast };
       const firstDay = opts.includePast ? isoDate(range.start) : [isoDate(range.start), todayIso()].sort()[1];
       if (!opts.includePast && firstDay > isoDate(range.start)) log(`Skipping days before ${firstDay} (already worked). Tick "Include past days" to check them too.`);
       blocks.forEach((b) => { if (b.iso >= firstDay && b.iso <= isoDate(range.end)) analyzeBlock(ctx, b); });
@@ -1752,6 +1752,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
+    ui.log('Script version 1.16.2.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
