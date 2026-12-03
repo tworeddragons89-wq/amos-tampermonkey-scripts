@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.17.6
+// @version      1.18.0
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -126,7 +126,7 @@
     // Type-1 (note) events that never block anything unless they overlap a slot.
     IGNORE_TITLES: /^(daily check-?ins?|sales meeting|weekly sales meeting|office meeting|sales clinic)/i,
     MEETING_TITLES: /\b(meeting|mtg|1:1|1 ?vs ?1|1 on 1|one on one|approvals?|clinic|training|huddle)\b/i,
-    OFF_TITLES: /\b(off|unavailable|vacation|pto|holiday|not working|out of office|no leads|home by|by \d|after \d|day off|night off)\b/i,
+    OFF_TITLES: /\b(off|unavailable|vacation|pto|holiday|not working|out of office|no leads|home ?by|by \d|after \d|day off|night off)\b/i,
     // Job tasks (type-1 events tied to a job) that are not worth a cell.
     TRIVIAL_TASKS: /\b(text|call|check.?in|paired)\b/i,
     MAX_ROW: 100
@@ -793,6 +793,8 @@
     return w.length ? w.join(' & ') : t.slice(0, 40);
   }
   const isOfficeCal = (calName) => CONFIG.OFFICE_CALENDARS.some((o) => normName(calName).includes(normName(o)));
+  // "Brian Working Saturday no leads after 230pm" (9:00-2:30) marks when the rep IS available - it is not off time
+  const isAvailNote = (t) => /\bworking\b/i.test(t) && !/not working|\boff\b/i.test(t);
   const isCxlTitle = (t) => /\b(cxl|cxld|cancel|cancelled|canceled|no[\s-]?show|noshow)\b|cxl/i.test(t);
   const isOffCell = (cell) => !!cell && !cell.ln && /^(SCHED(ULED)?\s*OFF|SO|NOW\s*OFF)(\s|$)/i.test(clean(cell.t));
   // Cells the office keeps in fixed places at the right of the Lead Pool: "PGT & Call 1st" (cyan) and "CANCELS" (yellow), plus cancelled leads parked there
@@ -980,7 +982,7 @@
       const late = ctx.afterTuesday;
       reps.forEach((rep) => {
         if (!rep.calN) return;
-        dayEvents.filter((e) => e.calN === rep.calN && e.type === 1 && !e.ref && !/paired|riding|ride[\s-]?along|shadow/i.test(e.title)).forEach((ev) => {
+        dayEvents.filter((e) => e.calN === rep.calN && e.type === 1 && !e.ref && !isAvailNote(e.title) && !/paired|riding|ride[\s-]?along|shadow/i.test(e.title)).forEach((ev) => {
           const touchesSlots = ev.allDay || CONFIG.SLOTS.some((s) => ev.sMin < s.last + CONFIG.LEAD_MIN && ev.eMin > s.start);
           if (!touchesSlots) return;                            // early meetings etc. never matter
           if (CONFIG.MEETING_TITLES.test(ev.title) || CONFIG.IGNORE_TITLES.test(ev.title)) {
@@ -1029,7 +1031,7 @@
               return;
             }
             const sick = /\bsick\b/i.test(ev.title);
-            const isOff = !sick && (ev.allDay || /\boff\b|block|unavailable|vacation|pto|day off/i.test(ev.title));
+            const isOff = !sick && (ev.allDay || /\boff\b|block|unavailable|vacation|pto|day ?-?off|home ?by|need to be|no leads|not working|time off/i.test(ev.title));
             const plainNote = !sick && !isOff;
             if (plainNote) { if (ev._wrote) return; ev._wrote = true; }   // a plain note is written once (first slot it covers), as a task range
             const word = sick ? 'SICK' : (isOff ? 'SCHED OFF' : `${fmtTask(ev.sMin)}-${fmtTask(ev.eMin)} ${ev.title}`.slice(0, 40).trim());
@@ -1044,7 +1046,7 @@
     {
       reps.forEach((rep) => {
         if (!rep.calN) return;
-        const offEvents = dayEvents.filter((e) => e.calN === rep.calN && e.type === 1 && !e.ref);
+        const offEvents = dayEvents.filter((e) => e.calN === rep.calN && e.type === 1 && !e.ref && !isAvailNote(e.title));
         block.slots.forEach((r, i) => {
           const addr = `${rep.col}${r}`; const x = cell(addr);
           if (plan.get(addr) || x.ln) return;
@@ -1071,8 +1073,11 @@
           }
           if (past && !ctx.includePast) return;
           const isPatrick = rep.cfg && /patrick murphy/i.test(rep.cfg.cal);
-          if (rep.manager) plan.add(addr, { text: 'paired', fill: 'reset', tcolor: SWATCH.BLACK }, `sheet said "${x.t}" but AccuLynx shows ${rep.name} open - manager slot set to paired`);
-          else plan.add(addr, { text: '', fill: isPatrick ? 'blue' : 'reset' }, `sheet said "${x.t}" but AccuLynx shows ${rep.name} open - cell opened`);
+          // never delete words the office wrote: anything AccuLynx does not back is flagged light blue instead
+          if (clean(x.t)) {
+            if (x.bg !== COLORS.CYAN) plan.add(addr, { fill: 'cyan', tcolor: SWATCH.BLACK, force: true }, `sheet says "${clean(x.t)}" for ${rep.name} but AccuLynx shows nothing there - light blue (LOOK AT ME)`);
+            report.left(`${label}: ${rep.name} "${clean(x.t)}" (${addr}) is not on AccuLynx - marked light blue.`);
+          } else plan.add(addr, { fill: isPatrick ? 'blue' : 'reset' }, `empty red cell but AccuLynx shows ${rep.name} open - color cleared`);
         });
       });
     }
@@ -1157,9 +1162,13 @@
             const ln0 = lastName(ev.job).toLowerCase();
             const scriptStyle = !restWords.length || restWords.every((w) => PROD_WORD.test(w.replace(/,$/, '')) || w.toLowerCase() === ln0 || /^[a-z]+\/[a-z/]+$/i.test(w));
             if (!scriptStyle) { if (ev.legs && !/\b[12]L\b/i.test(t)) plan.add(addr, { text: `${t} ${ev.legs}`, link: ln }, `${ev.legs} from the confirmation note`); return; }
+            // never lose information: no product in AccuLynx but the cell already names one ("Franklin Siding") -> keep the office's words
+            const hasProduct = restWords.some((w) => PROD_WORD.test(w.replace(/,$/, '')) && !/^\d+$/.test(w));
+            if ((ev.isIns || !ev.product) && hasProduct) { if (ev.legs && !/\b[12]L\b/i.test(t)) plan.add(addr, { text: `${t} ${ev.legs}`, link: ln }, `${ev.legs} from the confirmation note`); return; }
             const tail = (!ev.isIns && ev.product) ? ev.product : lastName(ev.job);
             const place = PLACE_SHORT[normName(m[2])] || m[2];
-            const want = `${m[1]} ${place} ${tail} ${ev.legs || ''}`.replace(/\s+/g, ' ').trim();
+            const legs = ev.legs || (t.match(/\b[12]L\b/i) || [''])[0];   // keep a 1L / 2L the office already wrote
+            const want = `${m[1]} ${place} ${tail} ${legs}`.replace(/\s+/g, ' ').trim();
             if (want !== t) plan.add(addr, { text: want, link: ln }, 'office lead wording (product / 1L-2L)');
             return;
           }
@@ -1258,13 +1267,17 @@
         if (!clean(x.t) || x.ln || plan.get(addr)) return;
         const mine = dayEvents.filter((e) => e.calN === rep.calN);
         const nt = toks(x.t);
+        const squash = (str) => clean(str).toLowerCase().replace(/[^a-z0-9]/g, '');      // "HOME by 5:30P" -> "homeby530p"
+        const noteSq = squash(clean(x.t).replace(/^\d{1,4}-\d{1,4}\s+/, ''));
         const backed = mine.some((ev) => {
+          const evSq = squash(ev.title);
+          if (noteSq.length >= 5 && evSq.length >= 5 && (evSq.includes(noteSq) || noteSq.includes(evSq))) return true;   // same words, different spacing ("MattL-HOMEby5:30P")
           const et = toks(ev.title + ' ' + ev.job + ' ' + ev.city + ' ' + ev.zip);
           for (const w of nt) if (et.has(w)) return true;
           for (const m of [ev.sMin, ev.eMin]) for (const f of timeForms(m)) if (nt.has(f)) return true;
           return false;
         });
-        if (!backed) plan.add(addr, { text: '' }, `note "${x.t.slice(0, 30)}" has nothing behind it on ${rep.name}'s AccuLynx calendar - removed`);
+        if (!backed && x.bg !== COLORS.CYAN) { plan.add(addr, { fill: 'cyan', force: true }, `note "${x.t.slice(0, 30)}" has nothing behind it on ${rep.name}'s AccuLynx calendar - light blue (LOOK AT ME)`); report.left(`${label}: ${rep.name} gray-row note "${x.t.slice(0, 30)}" is not on AccuLynx - marked light blue.`); }
       });
     }
 
@@ -1512,6 +1525,7 @@
     else { change.tcolor = SWATCH.BLACK; if (replaced || !isWhiteBg(cell(target).bg) && [COLORS.RED1, COLORS.RED2].includes(cell(target).bg)) change.fill = SWATCH.WHITE; }
     const why = `${opts.rebook ? 'rebooked from ' + opts.rebook + ': ' : ''}${ev.type === 2 ? 'appointment' : 'job task'} on ${ev.cal}${ev.createdBy ? ' (made by ' + ev.createdBy + ')' : ''} ${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)}${replaced ? ` (replaced "${replaced}")` : ''}${target !== primary ? ' (slot full, used ' + (block.slots.includes(+splitAddr(target).row) ? 'another row' : 'the note/flags row') + ')' : ''}`;
     plan.add(target, change, why);
+    if (replaced && ev.type === 2) report.left(`${block.label} ${rep.name}: "${opts.text}" is booked in AccuLynx over the table's "${replaced}" - check which one is right.`);
     ctx.placedRefs.add(key);
     return target;
   }
@@ -1843,7 +1857,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.17.6.');
+    ui.log('Script version 1.18.0.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
