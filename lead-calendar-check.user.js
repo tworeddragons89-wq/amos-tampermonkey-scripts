@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.18.2
+// @version      1.18.3
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -944,10 +944,12 @@
       if (!rep.calN) return;
       const mine = dayEvents.filter((e) => e.calN === rep.calN);
       mine.forEach((ev) => {
-        if (!ev.ref || linkedRefs.has(ev.ref) || ctx.placedRefs.has(`${iso}|${ev.ref}`)) return;
+        const custCxl = ev.type === 1 && /\b(cust(omer)?|company|co\.?)\s*(cxl|canc)/i.test(ev.title) && !/paired|rep\s*cxl/i.test(ev.title);
+        // a cancel only needs its slot cell: a Lead Pool copy of the same job does not count as "already on the table"
+        if (!ev.ref || (custCxl ? slotCells[ev.ref] : linkedRefs.has(ev.ref)) || ctx.placedRefs.has(`${iso}|${ev.ref}`)) return;
         if (ev.sMin < 7 * 60 && ev.type === 2) { report.left(`${dayTag(rep)}: "${ev.job || ev.title}" is booked at ${fmtClock(ev.sMin)} - AM/PM mistake in AccuLynx?`); return; }
         // a customer cancel on the rep's own calendar ("CUST CXL" / "Customer CXL") is a real lead that fell through: yellow in the slot AND yellow in the Lead Pool
-        if (ev.type === 1 && ev.ref && /\bcust(omer)?\s*cxl/i.test(ev.title) && ev.job && !/paired/i.test(ev.title)) {
+        if (custCxl && ev.ref && ev.job) {
           const text = `${fmtLead(ev.sMin)} ${placeOf(ev)} ${lastName(ev.job)}`.replace(/\s+/g, ' ').trim();
           const at = placeAppointment(ctx, block, rep, ev, { text, link: jobUrl(ev.ref), yellow: true });
           if (at) cxlNew.push({ addr: at, text, link: jobUrl(ev.ref), si: slotIndexFor(ev.sMin), ref: ev.ref });
@@ -1381,6 +1383,7 @@
 
     // ---- H2c. yellow Lead Pool copy of each customer cancel placed above ----
     cxlNew.forEach((c) => {
+      if (poolCopies[c.ref]) { poolCopies[c.ref].forEach((p) => makeYellow(p, `pool copy of the cancelled lead in ${c.addr}`)); return; }   // already in the pool: just turn it yellow
       const row = block.pool[c.si];
       const target = CONFIG.REP_COLS.map((cc) => `${cc}${row}`).find((q) => { const x0 = cell(q); return !plan.get(q) && !pgtTargets.has(q) && x0.bg !== PATRICK_BLUE && !isFixedPool(x0) && (!clean(x0.t) || isDnf(x0)); });
       if (!target) { report.left(`${label}: no free Lead Pool cell for the cancelled lead "${c.text}".`); return; }
@@ -1523,6 +1526,7 @@
       const x = cell(addr);
       if (!clean(x.t)) { target = addr; break; }
       if (addr === primary && (isOffCell(x) || (isSat && isDnf(x)))) { target = addr; replaced = x.t; break; }
+      if (addr === primary && !x.ln && /^(paired|SELF\s*GEN)$/i.test(clean(x.t))) { target = addr; break; }   // filler the script writes in open manager / no-calendar slots - a real appointment takes its place
     }
     if (!target) {
       report.left(`${block.label} ${rep.name}: no free cell for "${opts.text}" (${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)}, ${ev.title}).`);
@@ -1867,7 +1871,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.18.2.');
+    ui.log('Script version 1.18.3.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
