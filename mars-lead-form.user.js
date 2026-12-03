@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.9.7
+// @version      1.9.8
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -2031,9 +2031,10 @@
         progress(L, 'assigning ' + L.assign + '…');
         try { await assignRep(L.assign); } catch (e) { problem(L, 'Assign to ' + L.assign + ': ' + e.message + ' - do it by hand'); }
         if (L.plan.kind === 'revive') {
-          const jobName = clean((document.title || '').replace(/\s*[·|-]\s*AccuLynx.*$/i, ''));
+          const jobName = clean((document.title || '').replace(/\s*[·|-]\s*AccuLynx.*$/i, '').replace(/^\s*[A-Z]{1,3}-\d+\s*:\s*/, ''));
           const typed = clean(L.first + ' ' + L.last);
-          if (jobName && typed && jobName.toLowerCase() !== typed.toLowerCase() && !L.nameFlagged) { L.nameFlagged = true; problem(L, 'The old job is named "' + jobName + '" but you typed "' + typed + '" - change the contact name by hand if needed'); }
+          const nm = x => x.toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+          if (jobName && typed && nm(jobName) !== nm(typed) && !L.nameFlagged) { L.nameFlagged = true; problem(L, 'The old job is named "' + jobName + '" but you typed "' + typed + '" - change the contact name by hand if needed'); }
         }
         // existing (revived / duplicate) jobs also get the Street View + overview pictures, same as a new lead
         if (L.plan.kind === 'revive' && !L.photosDone) { L.photosDone = true; saveL(L); return go(L, 'photos', '/jobphotos'); }
