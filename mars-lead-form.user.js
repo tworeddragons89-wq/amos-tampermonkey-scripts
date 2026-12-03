@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.9.9
+// @version      1.10.0
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -1160,7 +1160,7 @@
         ? `https://my.acculynx.com/jobs/${L.plan.jobId}${L.plan.dead ? '/settings' : ''}#mlf=${next}`
         : `https://my.acculynx.com/Lead/New#mlf=${next}`;
       if (L.viaTab && L.viaTab === me) { location.href = url; return; }
-      GM_openInTab(url, { active: false, insert: true });
+      GM_openInTab(url, { active: true, insert: true });                      // IN FRONT: a hidden AccuLynx tab is throttled by Chrome and stalls ("filling Create Lead…" then STOPPED)
       const t0 = GM_getValue('mlf_hb', 0);
       setTimeout(() => {                                                       // Chrome sometimes blocks background tabs
         if (GM_getValue('mlf_active') === next && GM_getValue('mlf_hb', 0) === t0) GM_openInTab(url, { active: true, insert: true });
