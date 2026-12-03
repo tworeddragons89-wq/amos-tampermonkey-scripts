@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.17.2
+// @version      1.17.3
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -1054,7 +1054,7 @@
           if (/SELF\s*GEN/i.test(x.t)) return;               // the only exception
           if (past && !ctx.includePast && !(isOffCell(x) || isSickCell)) return;
           const slot = CONFIG.SLOTS[i];
-          const leadStart = slot.start, leadEnd = slot.last + CONFIG.LEAD_MIN + CONFIG.DRIVE_MIN;
+          const leadStart = slot.start, leadEnd = slot.start + CONFIG.LEAD_MIN + CONFIG.DRIVE_MIN;   // same rule the writer uses: the off time must block the slot's FIRST start
           // company-wide meetings (e.g. "NO LEADS! Sales Meeting" on an office calendar) back everyone
           const company = dayEvents.filter((e) => e.type === 1 && isOfficeCal(e.cal) && /meeting|mtg|no leads/i.test(e.title) && (e.allDay || (e.eMin - e.sMin) >= 60));
           // a SCHED OFF this script wrote itself needs a REAL off / sick / meeting note behind it (not customer names, ride-alongs or pairings)
@@ -1842,7 +1842,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.17.2.');
+    ui.log('Script version 1.17.3.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
