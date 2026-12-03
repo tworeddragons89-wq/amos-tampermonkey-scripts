@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.16.9
+// @version      1.17.0
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -933,6 +933,7 @@
       });
     });
 
+    const cxlNew = [];   // customer cancels written as yellow leads (they also get a yellow Lead Pool copy)
     // ---- C. appointments on rep calendars that are missing from the sheet ----
     reps.forEach((rep) => {
       if (!rep.calN) return;
@@ -940,6 +941,13 @@
       mine.forEach((ev) => {
         if (!ev.ref || linkedRefs.has(ev.ref) || ctx.placedRefs.has(`${iso}|${ev.ref}`)) return;
         if (ev.sMin < 7 * 60 && ev.type === 2) { report.left(`${dayTag(rep)}: "${ev.job || ev.title}" is booked at ${fmtClock(ev.sMin)} - AM/PM mistake in AccuLynx?`); return; }
+        // a customer cancel on the rep's own calendar ("CUST CXL" / "Customer CXL") is a real lead that fell through: yellow in the slot AND yellow in the Lead Pool
+        if (ev.type === 1 && ev.ref && /\bcust(omer)?\s*cxl/i.test(ev.title) && ev.job && !/paired/i.test(ev.title)) {
+          const text = `${fmtLead(ev.sMin)} ${placeOf(ev)} ${lastName(ev.job)}`.replace(/\s+/g, ' ').trim();
+          const at = placeAppointment(ctx, block, rep, ev, { text, link: jobUrl(ev.ref), yellow: true });
+          if (at) cxlNew.push({ addr: at, text, link: jobUrl(ev.ref), si: slotIndexFor(ev.sMin), ref: ev.ref });
+          return;
+        }
         if (ev.type === 2 && isCxlTitle(ev.title)) return;   // cancelled / no-show: never added
         if (ev.type === 2) {
           const text = leadText(ev);
@@ -1346,6 +1354,15 @@
       }));
     }
 
+    // ---- H2c. yellow Lead Pool copy of each customer cancel placed above ----
+    cxlNew.forEach((c) => {
+      const row = block.pool[c.si];
+      const target = CONFIG.REP_COLS.map((cc) => `${cc}${row}`).find((q) => { const x0 = cell(q); return !plan.get(q) && !pgtTargets.has(q) && x0.bg !== PATRICK_BLUE && !isFixedPool(x0) && (!clean(x0.t) || isDnf(x0)); });
+      if (!target) { report.left(`${label}: no free Lead Pool cell for the cancelled lead "${c.text}".`); return; }
+      poolAdded.add(row);
+      plan.add(target, { text: c.text, link: c.link, fill: SWATCH.YELLOW, tcolor: SWATCH.LINKBLUE }, `Lead Pool copy of the cancelled lead in ${c.addr} (yellow = cancelled)`);
+    });
+
     // ---- H3. Lead Pool layout: DO NOT FILL count + retail left-to-right / insurance right-to-left (today and future) ----
     if (!past || poolAdded.size) {
       const effective = (a) => {
@@ -1486,7 +1503,8 @@
       return null;
     }
     const change = { text: opts.text, link: opts.link };
-    if (opts.green || (ev.type === 2 && isOfficeMade(ev))) { change.fill = SWATCH.GREEN; change.tcolor = opts.link ? SWATCH.LINKBLUE : SWATCH.BLACK; }
+    if (opts.yellow) { change.fill = SWATCH.YELLOW; change.tcolor = SWATCH.LINKBLUE; }
+    else if (opts.green || (ev.type === 2 && isOfficeMade(ev))) { change.fill = SWATCH.GREEN; change.tcolor = opts.link ? SWATCH.LINKBLUE : SWATCH.BLACK; }
     else if (opts.task) { change.fill = SWATCH.RED1; change.tcolor = SWATCH.WHITE; }
     else { change.tcolor = SWATCH.BLACK; if (replaced || !isWhiteBg(cell(target).bg) && [COLORS.RED1, COLORS.RED2].includes(cell(target).bg)) change.fill = SWATCH.WHITE; }
     const why = `${opts.rebook ? 'rebooked from ' + opts.rebook + ': ' : ''}${ev.type === 2 ? 'appointment' : 'job task'} on ${ev.cal}${ev.createdBy ? ' (made by ' + ev.createdBy + ')' : ''} ${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)}${replaced ? ` (replaced "${replaced}")` : ''}${target !== primary ? ' (slot full, used ' + (block.slots.includes(+splitAddr(target).row) ? 'another row' : 'the note/flags row') + ')' : ''}`;
@@ -1822,7 +1840,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.16.9.');
+    ui.log('Script version 1.17.0.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
