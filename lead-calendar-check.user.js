@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.16.2
+// @version      1.16.3
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -986,6 +986,7 @@
               wroteSlot = true;
             });
             if (wroteSlot) return;
+            if (/sales meeting|office meeting|manager meeting|check-?ins?|weekly|1 ?vs ?1|1:1/i.test(ev.title) && ev.eMin <= 12 * 60) return;   // routine early meetings are not written on the Lead Table
             const na = `${rep.col}${block.note}`;
             const text = `${fmtTask(ev.sMin)}-${fmtTask(ev.eMin)} ${ev.title}`.slice(0, 60);
             const have = clean(cell(na).t);
@@ -997,6 +998,7 @@
             const leadStart = slot.start, leadEnd = slot.start + CONFIG.LEAD_MIN + CONFIG.DRIVE_MIN;
             const overlaps = ev.allDay || (ev.sMin <= leadEnd && ev.eMin > leadStart);
             if (!overlaps) return;
+            if (!ev.allDay && ev.sMin <= slot.start && ev.eMin <= slot.last && /\boff\b|unavailable|time off/i.test(ev.title)) return;   // off ends before the slot's last start time: the slot is still partly open
             const addr = `${rep.col}${block.slots[i]}`;
             const x = cell(addr);
             if (plan.get(addr)) return;                         // an appointment already goes here
@@ -1018,7 +1020,9 @@
             }
             const sick = /\bsick\b/i.test(ev.title);
             const isOff = !sick && (ev.allDay || /\boff\b|block|unavailable|vacation|pto|day off/i.test(ev.title));
-            const word = sick ? 'SICK' : (isOff ? 'SCHED OFF' : ev.title.slice(0, 60));
+            const plainNote = !sick && !isOff;
+            if (plainNote) { if (ev._wrote) return; ev._wrote = true; }   // a plain note is written once (first slot it covers), as a task range
+            const word = sick ? 'SICK' : (isOff ? 'SCHED OFF' : `${fmtTask(ev.sMin)}-${fmtTask(ev.eMin)} ${ev.title}`.slice(0, 40).trim());
             const fill = sick ? SWATCH.RED1 : (isOff ? SWATCH.RED2 : (late ? SWATCH.RED1 : SWATCH.RED2));
             plan.add(addr, { text: word, fill, tcolor: fill === SWATCH.RED1 ? SWATCH.WHITE : SWATCH.BLACK }, `AccuLynx: "${ev.title}" ${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)}`);
           });
@@ -1121,6 +1125,7 @@
           const t = p0 && p0.text !== undefined ? clean(p0.text) : clean(x.t); if (!t) return;
           const ln = p0 && p0.text !== undefined ? p0.link : x.ln; const id = jobIdOf(ln);
           const rg = t.match(/^(\d{1,4})-(\d{1,4})\s+(.*)$/);
+          if (ctx.ownCells && ctx.ownCells.has(addr) && !p0 && id && rg && /\bcxl\b|cancel/i.test(t)) { plan.add(addr, { text: '', link: '', fill: 'reset', force: true }, `cancelled customer written as a task ("${t.slice(0, 24)}") - removed`); return; }
           if (id && rg) {                                           // (b) task wording
             const ev = repEvents.find((e) => e.ref === id && e.type === 1) || (byRef[id] || []).find((e) => e.date === iso && e.type === 1);
             if (!ev) return;
@@ -1752,7 +1757,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.16.2.');
+    ui.log('Script version 1.16.3.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
