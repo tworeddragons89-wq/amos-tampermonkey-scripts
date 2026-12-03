@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.9.8
+// @version      1.9.9
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -1173,7 +1173,7 @@
     de.dataset.amosFormReady = '1';
     const PROD_RE = [['Roof', /roof/i], ['Gutters', /gutter|guard|gaurd/i], ['Siding', /siding|hardie|hardi\b/i], ['Soffit/Fascia', /soffit|sofit|fascia|\btrim\b/i],
       ['Windows', /window/i], ['Doors', /\bdoors?\b/i], ['Insulation', /insul/i], ['Masonry', /mason|brick|chimney/i], ['Repairs', /repair|leak/i]];
-    const OTHER_RE = [/shutter/i, /\bdecks?\b/i, /fence/i];
+    const OTHER_RE = [/shutter/i, /\bdecks?\b/i, /fence/i, /dormers?/i, /skylights?/i, /\bporch(?:es)?\b/i, /\bchimney/i];
     function pickSource(rep) {
       const n = x => String(x || '').toLowerCase().replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim();
       const want = n(rep), opts = [...srcSel.options].filter(o => o.value);
