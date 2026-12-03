@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.16.7
+// @version      1.16.8
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -1195,6 +1195,18 @@
           plan.add(B.a, { text: A.t, link: A.ln, fill: A.bg ? (PALETTE[A.bg] || 'reset') : 'reset', force: true }, `time order: ${A.t.split(' ')[0]} belongs after ${B.t.split(' ')[0]}`);
           const tmp = { ...A }; Object.assign(A, { t: B.t, ln: B.ln, bg: B.bg, min: B.min }); Object.assign(B, { t: tmp.t, ln: tmp.ln, bg: tmp.bg, min: tmp.min });
         }
+        // (f) a lead sitting in the wrong time row (a 5:00 lead in the morning row ...) -> move it to its own row; a task in the way goes to the gray note row
+        slotRows.forEach((rr, i) => {
+          const L = leads[i]; if (!L || L.min === null || !L.t || /^\d{1,4}-\d/.test(L.t)) return;
+          const j = slotIndexFor(L.min); if (j === i) return;
+          const D = leads[j]; const noteA = `${rep.col}${block.note}`;
+          const mv = (to) => { plan.add(to, { text: L.t, link: L.ln, fill: L.bg ? (PALETTE[L.bg] || 'reset') : 'reset', force: true }, `lead ${L.t.split(' ')[0]} belongs in the ${CONFIG.SLOTS[j].name} row (was in ${CONFIG.SLOTS[i].name})`); plan.add(L.a, { text: '', link: '', fill: 'reset', force: true }, `lead moved to its own time row`); };
+          if (!D.t && !plan.get(D.a)) { mv(D.a); Object.assign(D, { t: L.t, ln: L.ln, bg: L.bg, min: L.min }); Object.assign(L, { t: '', ln: '', bg: '', min: null }); }
+          else if (D.ln && /^\d{1,4}-\d{1,4}\s/.test(D.t) && !clean(cell(noteA).t) && !plan.get(noteA)) {
+            plan.add(noteA, { text: D.t, link: D.ln, tcolor: 'red' }, `task "${D.t.slice(0, 24)}" gives its slot to the lead and moves to the note row`);
+            mv(D.a); Object.assign(D, { t: L.t, ln: L.ln, bg: L.bg, min: L.min }); Object.assign(L, { t: '', ln: '', bg: '', min: null });
+          }
+        });
       });
     }
 
@@ -1792,7 +1804,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.16.7.');
+    ui.log('Script version 1.16.8.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
