@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.16.5
+// @version      1.16.6
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -1367,6 +1367,20 @@
       });
     }
 
+    // ---- G1. "paired w/ <rep>" cells take the paired rep's column color (the names-row fill), like the real Lead Table ----
+    slotRows.forEach((r) => CONFIG.REP_COLS.forEach((c) => {
+      const addr = `${c}${r}`; const x = cell(addr); const p0 = plan.get(addr);
+      const t = p0 && p0.text !== undefined ? clean(p0.text) : clean(x.t);
+      const m = t.match(/^paired w\/\s*(\S+)/i); if (!m) return;
+      const owners = reps.filter((q) => q.name.toLowerCase() === m[1].toLowerCase()); if (owners.length !== 1) return;
+      const hdr = cell(`${owners[0].col}${block.names}`).bg;
+      if (!hdr || isWhiteBg(hdr) || !PALETTE[hdr]) return;
+      const curBg = p0 && p0.fill ? (p0.fill === 'reset' ? '' : hexOfSwatch(p0.fill)) : x.bg;
+      if (curBg === hdr || curBg === COLORS.YELLOW) return;
+      const linked = p0 && p0.text !== undefined ? !!p0.link : !!x.ln;
+      plan.add(addr, { fill: PALETTE[hdr], tcolor: textColorFor(hdr, linked), force: true }, `paired w/ ${owners[0].name}: cell takes ${owners[0].name}'s column color`);
+    }));
+
     // ---- G0. wrong text colors: white letters anywhere except dark red or Patrick's blue ----
     [...block.pool, ...slotRows].forEach((r) => CONFIG.REP_COLS.forEach((c) => {
       const addr = `${c}${r}`; const x = cell(addr);
@@ -1766,7 +1780,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.16.5.');
+    ui.log('Script version 1.16.6.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
