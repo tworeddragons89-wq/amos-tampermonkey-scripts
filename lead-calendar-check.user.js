@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.17.0
+// @version      1.17.1
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -99,8 +99,7 @@
       { first: 'Leah',    cal: 'Leah Young' },
       { first: 'Matthew', alias: ['Matt'], cal: 'Matt LLoyd' },
       { first: 'Nick',    cal: 'Nick Durm', manager: true },
-      { first: 'Pat',     nth: 1, cal: 'Pat Howard' },
-      { first: 'Pat',     nth: 2, cal: 'Pat Serak' },
+      { first: 'Pat',     cal: 'Pat Serak' },
       { first: 'Patrick', cal: 'Patrick Murphy' },
       { first: 'Rob',     cal: 'Robert Yailey' },
       { first: 'Ryan',    cal: 'Ryan Oldham' },
@@ -108,6 +107,8 @@
       { first: 'Seth',    cal: 'Seth Mireles' },
       { first: 'Zach',    cal: 'Zachary Laffin' }
     ],
+    // Reps who left: a column still carrying one of these names is ignored (no calendar, nothing written, no warning).
+    GONE: /\bpat\s+howard\b/i,
     // Office calendars where cancelled leads end up (used to recognise CXL).
     OFFICE_CALENDARS: ['Needs Conf', 'Mars 1', 'Mars 2', 'Mars 3', 'Matt O'],
     // Calendars whose customer appointments must all appear in the day's Lead Pool.
@@ -768,6 +769,7 @@
     CONFIG.REP_COLS.forEach((col) => {
       const raw = clean((cells[`${col}${block.names}`] || {}).t);   // e.g. "*Cody Tumey 46237" or "Brian Freeman Fishers"
       const name = firstWord(raw);
+      if (CONFIG.GONE.test(raw)) { reps.push({ col, name: name || col, star: false, cfg: null, gone: true, manager: false, noCal: false, cal: null, calN: null }); return; }
       const star = raw.includes('*');
       const low = name.toLowerCase();
       const matches = CONFIG.REPS.filter((r) => r.first.toLowerCase() === low || (r.alias || []).some((a) => a.toLowerCase() === low));
@@ -1611,7 +1613,7 @@
       if (blocks.length < 7) throw new Error(`I only found ${blocks.length} day blocks on ${tabName}; the layout looks different. Nothing was changed.`);
       blocks = blocks.slice(0, 7); // the summary rows under Sunday also list the names - ignore them
       const reps = buildReps(cells, blocks[0], calendars);
-      reps.filter((r) => !r.cfg).forEach((r) => report.left(`Column ${r.col} "${r.name}" is not in my rep list (CONFIG.REPS) - I skipped that column.`));
+      reps.filter((r) => !r.cfg && !r.gone).forEach((r) => report.left(`Column ${r.col} "${r.name}" is not in my rep list (CONFIG.REPS) - I skipped that column.`));
       reps.filter((r) => r.cfg && !r.noCal && !r.cal).forEach((r) => report.left(`No AccuLynx calendar found for ${r.name} (${r.cfg.cal}) - open the AccuLynx calendar page again to refresh the list.`));
       const ownKey = `lcc_own:${SSID}:${gid}`;
       const ownCells = new Set(GM_getValue(ownKey, []));
@@ -1840,7 +1842,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.17.0.');
+    ui.log('Script version 1.17.1.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
