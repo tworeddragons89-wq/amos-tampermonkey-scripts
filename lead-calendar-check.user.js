@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.17.4
+// @version      1.17.5
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -108,7 +108,7 @@
       { first: 'Zach',    cal: 'Zachary Laffin' }
     ],
     // Reps who left: a column still carrying one of these names is ignored (no calendar, nothing written, no warning).
-    GONE: /\bpat\s+howard\b/i,
+    GONE: /\bpat\s+howard\b|^\*?\s*matt\s+o(neil)?\b/i,   // left reps + Matt ONeil's own columns (never Matthew Lloyd)
     // Office calendars where cancelled leads end up (used to recognise CXL).
     OFFICE_CALENDARS: ['Needs Conf', 'Mars 1', 'Mars 2', 'Mars 3', 'Matt O'],
     // Calendars whose customer appointments must all appear in the day's Lead Pool.
@@ -1061,7 +1061,7 @@
           const realNote = (ev) => !/paired|pair w|riding|ride[\s-]?along|shadow/i.test(ev.title) && (/\bsick\b/i.test(ev.title) || CONFIG.MEETING_TITLES.test(ev.title) || CONFIG.IGNORE_TITLES.test(ev.title) || CONFIG.OFF_TITLES.test(ev.title) || /\bblock|catch ?up|funeral|birthday|unavailable|time off|off day/i.test(ev.title) || ev.allDay);
           const own = ctx.ownCells && ctx.ownCells.has(addr);
           const partial = (ev) => !ev.allDay && ev.sMin <= slot.start && ev.eMin <= slot.last && /\boff\b|unavailable|time off/i.test(ev.title);   // off ends before the slot's last start: slot still partly open
-          const backed = [...offEvents.filter((ev) => realNote(ev) && !partial(ev)), ...company].some((ev) => ev.allDay || (ev.sMin <= leadEnd && ev.eMin > leadStart));
+          const backed = [...offEvents.filter((ev) => !/paired|pair w|riding|ride[\s-]?along|shadow/i.test(ev.title) && !partial(ev)), ...company]   // any rep note without a job link counts (Office Time, Need to be back, Christmas party, HOMEby...).some((ev) => ev.allDay || (ev.sMin <= leadEnd && ev.eMin > leadStart));
           if (backed) return;
           // SCHED OFF / SICK the office wrote (GroupMe / paper calendar) that AccuLynx does not show = light blue "LOOK AT ME": nothing is cleared
           if (isOffCell(x) || isSickCell) {
@@ -1114,7 +1114,8 @@
       const id = jobIdOf(ln); if (!id || !t) return;
       const ev = (byRef[id] || []).find((e) => e.type === 2 && e.date === iso) || (byRef[id] || [])[0];
       if (!ev) return;
-      if (slotRows.includes(r) && isOfficeMade(ev) && isWhiteBg(x.bg) && !(p0 && p0.fill)) plan.add(addr, { fill: SWATCH.GREEN, tcolor: SWATCH.LINKBLUE }, `booked by ${ev.createdBy} = assigned by us (pastel green)`);
+      const colRep = reps.find((p) => p.col === c); const onRep = colRep && colRep.calN ? (byRef[id] || []).find((e) => e.type === 2 && e.date === iso && e.calN === colRep.calN) : null;
+      if (slotRows.includes(r) && onRep && isOfficeMade(onRep) && isWhiteBg(x.bg) && !(p0 && p0.fill)) plan.add(addr, { fill: SWATCH.GREEN, tcolor: SWATCH.LINKBLUE }, `booked by ${onRep.createdBy} = assigned by us (pastel green)`);
       if (/^(\d{1,4})-(\d{1,4})\s/.test(t)) return;   // a task, not a lead
       const words = t.split(' '); const why = [];
       const ln0 = lastName(ev.job);
@@ -1842,7 +1843,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.17.4.');
+    ui.log('Script version 1.17.5.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
