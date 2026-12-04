@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.18.6
+// @version      1.18.7
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -926,6 +926,8 @@
       }
       if (x.bg === COLORS.GREEN && slotRows.includes(r)) plan.add(addr, { fill: SWATCH.WHITE }, 'pastel green but not assigned on any rep calendar - back to white');
       if (sameDay.length) { report.left(`${tag}: only found on ${sameDay[0].cal} (${sameDay[0].title}).`); return; }
+      // a linked lead in a slot that no AccuLynx calendar has at all = stale or never booked: light blue (LOOK AT ME), nothing deleted
+      if (slotRows.includes(r) && !pairedText && !/^\d{1,4}-\d{1,4}\s/.test(clean(x.t)) && ![COLORS.CYAN, COLORS.YELLOW].includes(x.bg)) plan.add(addr, { fill: 'cyan', tcolor: SWATCH.LINKBLUE, force: true }, 'lead is not on any AccuLynx calendar this day - light blue (LOOK AT ME)');
       report.left(`${tag}: no appointment for this job on any AccuLynx calendar (deleted, moved off the calendar, or never booked)${pairedText ? '' : ' (job ' + id.slice(0, 8) + ')'}.`);
     }));
 
@@ -1916,7 +1918,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.18.6.');
+    ui.log('Script version 1.18.7.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
