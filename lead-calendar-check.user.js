@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.18.5
+// @version      1.18.6
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -904,6 +904,20 @@
         }
         return;
       }
+      // same day, but now on ANOTHER rep's calendar = the lead was reassigned: it moves to that rep's slot
+      const other = slotRows.includes(r) ? sameDay.find((e) => e.type === 2 && repByCal[e.calN] && (!rep || e.calN !== rep.calN) && !isCxlTitle(e.title)) : null;
+      if (other) {
+        const nr = repByCal[other.calN];
+        const ls = cellLeadStart(x.t);
+        const txt = ls && ls.min !== null && Math.abs(ls.min - other.sMin) >= 15 ? clean(x.t).replace(/^(\d{3,4})(\s*>\s*\d{3,4})?/, `$1 > ${fmtLead(other.sMin)}`) : clean(x.t);
+        const placed = placeAppointment(ctx, block, nr, other, { text: txt, link: x.ln });
+        if (placed) {
+          const isPat = rep && rep.cfg && /patrick murphy/i.test(rep.cfg.cal);
+          plan.add(addr, { text: '', link: '', fill: isPat ? 'blue' : 'reset', force: true }, `reassigned in AccuLynx to ${nr.name} ${fmtClock(other.sMin)} - moved to ${placed}`);
+          report.left(`${tag}: reassigned in AccuLynx to ${nr.name} at ${fmtClock(other.sMin)} - moved to ${placed}.`);
+        } else report.left(`${tag}: reassigned in AccuLynx to ${nr.name} at ${fmtClock(other.sMin)}, but ${nr.name}'s slot is taken - please move it.`);
+        return;
+      }
       const moved = evsAll.filter((e) => e.date !== iso && repByCal[e.calN]);
       if (moved.length) {
         const m = moved[0];
@@ -1390,6 +1404,7 @@
         const cx = dayEvents.find((e) => e.ref === id && e.calN === rep.calN && e.type === 1 && /\b(cust(omer)?|company|co\.?)\s*(cxl|canc)|\bcust(omer)?\s*no[\s-]?show/i.test(e.title));
         if (!cx) return;
         const p0 = plan.get(a); const t0 = p0 && p0.text !== undefined ? clean(p0.text) : clean(x.t);
+        if (p0 && p0.text !== undefined && jobIdOf(p0.link || '') !== id) { cxlNew.push({ addr: a, text: clean(x.t), link: x.ln, si: si0, ref: id }); return; }   // a new appointment took this slot: only keep the cancel's yellow pool copy
         const leadWords = `${fmtLead(cx.sMin)} ${placeOf(cx)} ${lastName(cx.job)}`.replace(/\s+/g, ' ').trim();
         if (/^\d{1,4}-\d{1,4}\s/.test(t0)) plan.add(a, { text: leadWords, link: x.ln, fill: SWATCH.YELLOW, tcolor: SWATCH.LINKBLUE, force: true }, `customer cancel ("${cx.title}") is a lead, not a task - lead wording, yellow`);
         else if (x.bg !== COLORS.YELLOW) plan.add(a, { fill: SWATCH.YELLOW }, `AccuLynx: "${cx.title}" - yellow`);
@@ -1549,9 +1564,12 @@
     const candidates = [primary];   // never moved into another time row - if it is taken, it is listed for you
     let target = null, replaced = '';
     for (const addr of candidates) {
-      if (plan.get(addr)) continue;
+      const pl0 = plan.get(addr);
+      const freedNow = !!(pl0 && pl0.text !== undefined && !clean(pl0.text));   // a cell this run is emptying (lead moved away) is free
+      if (pl0 && !freedNow) continue;
       const x = cell(addr);
-      if (!clean(x.t)) { target = addr; break; }
+      if (!clean(x.t) || freedNow) { target = addr; break; }
+      if (addr === primary && ev.type === 2 && !opts.yellow && x.bg === COLORS.YELLOW && x.ln) { target = addr; replaced = `${clean(x.t)} (cancelled)`; break; }   // a cancelled lead gives its slot to a real appointment (it stays yellow in the Lead Pool)
       if (addr === primary && (isOffCell(x) || (isSat && isDnf(x)))) { target = addr; replaced = x.t; break; }
       if (addr === primary && !x.ln && /^(paired|SELF\s*GEN)$/i.test(clean(x.t))) { target = addr; break; }   // filler the script writes in open manager / no-calendar slots - a real appointment takes its place
     }
@@ -1566,7 +1584,7 @@
     else { change.tcolor = SWATCH.BLACK; if (replaced || !isWhiteBg(cell(target).bg) && [COLORS.RED1, COLORS.RED2].includes(cell(target).bg)) change.fill = SWATCH.WHITE; }
     const why = `${opts.rebook ? 'rebooked from ' + opts.rebook + ': ' : ''}${ev.type === 2 ? 'appointment' : 'job task'} on ${ev.cal}${ev.createdBy ? ' (made by ' + ev.createdBy + ')' : ''} ${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)}${replaced ? ` (replaced "${replaced}")` : ''}${target !== primary ? ' (slot full, used ' + (block.slots.includes(+splitAddr(target).row) ? 'another row' : 'the note/flags row') + ')' : ''}`;
     plan.add(target, change, why);
-    if (replaced && ev.type === 2) report.left(`${block.label} ${rep.name}: "${opts.text}" is booked in AccuLynx over the table's "${replaced}" - check which one is right.`);
+    if (replaced && ev.type === 2 && !/\(cancelled\)$/.test(replaced)) report.left(`${block.label} ${rep.name}: "${opts.text}" is booked in AccuLynx over the table's "${replaced}" - check which one is right.`);
     ctx.placedRefs.add(key);
     return target;
   }
@@ -1898,7 +1916,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.18.5.');
+    ui.log('Script version 1.18.6.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
