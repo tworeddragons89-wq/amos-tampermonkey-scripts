@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.18.4
+// @version      1.18.5
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -944,7 +944,7 @@
       if (!rep.calN) return;
       const mine = dayEvents.filter((e) => e.calN === rep.calN);
       mine.forEach((ev) => {
-        const custCxl = ev.type === 1 && /\b(cust(omer)?|company|co\.?)\s*(cxl|canc)/i.test(ev.title) && !/paired|rep\s*cxl/i.test(ev.title);
+        const custCxl = ev.type === 1 && /\b(cust(omer)?|company|co\.?)\s*(cxl|canc)|\bcust(omer)?\s*no[\s-]?show/i.test(ev.title) && !/paired|rep\s*cxl/i.test(ev.title);
         // a cancel only needs its slot cell: a Lead Pool copy of the same job does not count as "already on the table"
         if (!ev.ref || (custCxl ? slotCells[ev.ref] : linkedRefs.has(ev.ref)) || ctx.placedRefs.has(`${iso}|${ev.ref}`)) return;
         if (ev.sMin < 7 * 60 && ev.type === 2) { report.left(`${dayTag(rep)}: "${ev.job || ev.title}" is booked at ${fmtClock(ev.sMin)} - AM/PM mistake in AccuLynx?`); return; }
@@ -1381,9 +1381,25 @@
       }));
     }
 
+    // ---- H2b2. customer cancels already on the table: lead wording (not a task range), yellow, and a yellow Lead Pool copy ----
+    reps.forEach((rep) => {
+      if (!rep.calN) return;
+      slotRows.forEach((rr, si0) => {
+        const a = `${rep.col}${rr}`; const x = cell(a); const id = jobIdOf(x.ln); if (!id) return;
+        if (cxlNew.some((c) => c.addr === a)) return;
+        const cx = dayEvents.find((e) => e.ref === id && e.calN === rep.calN && e.type === 1 && /\b(cust(omer)?|company|co\.?)\s*(cxl|canc)|\bcust(omer)?\s*no[\s-]?show/i.test(e.title));
+        if (!cx) return;
+        const p0 = plan.get(a); const t0 = p0 && p0.text !== undefined ? clean(p0.text) : clean(x.t);
+        const leadWords = `${fmtLead(cx.sMin)} ${placeOf(cx)} ${lastName(cx.job)}`.replace(/\s+/g, ' ').trim();
+        if (/^\d{1,4}-\d{1,4}\s/.test(t0)) plan.add(a, { text: leadWords, link: x.ln, fill: SWATCH.YELLOW, tcolor: SWATCH.LINKBLUE, force: true }, `customer cancel ("${cx.title}") is a lead, not a task - lead wording, yellow`);
+        else if (x.bg !== COLORS.YELLOW) plan.add(a, { fill: SWATCH.YELLOW }, `AccuLynx: "${cx.title}" - yellow`);
+        cxlNew.push({ addr: a, text: /^\d{1,4}-\d{1,4}\s/.test(t0) ? leadWords : t0, link: x.ln, si: si0, ref: id });
+      });
+    });
+
     // ---- H2c. yellow Lead Pool copy of each customer cancel placed above ----
     cxlNew.forEach((c) => {
-      if (poolCopies[c.ref]) { poolCopies[c.ref].forEach((p) => makeYellow(p, `pool copy of the cancelled lead in ${c.addr}`)); return; }   // already in the pool: just turn it yellow
+      if (poolCopies[c.ref] || Object.keys(poolCopies).some((k) => c.ref.startsWith(k))) { (poolCopies[c.ref] || []).forEach((p) => makeYellow(p, `pool copy of the cancelled lead in ${c.addr}`)); return; }   // already in the pool: just turn it yellow
       const row = block.pool[c.si];
       const target = CONFIG.REP_COLS.map((cc) => `${cc}${row}`).find((q) => { const x0 = cell(q); return !plan.get(q) && !pgtTargets.has(q) && x0.bg !== PATRICK_BLUE && !isFixedPool(x0) && (!clean(x0.t) || isDnf(x0)); });
       if (!target) { report.left(`${label}: no free Lead Pool cell for the cancelled lead "${c.text}".`); return; }
@@ -1882,7 +1898,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.18.4.');
+    ui.log('Script version 1.18.5.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
