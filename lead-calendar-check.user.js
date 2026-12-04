@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.18.3
+// @version      1.18.4
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -1237,7 +1237,7 @@
             const kF = order.find((k) => !leads[k].t && !plan.get(leads[k].a));
             if (kF !== undefined) {
               plan.add(leads[kF].a, { text: nt2, link: nx.ln, fill: SWATCH.RED1, tcolor: SWATCH.WHITE, force: true }, `task "${nt2.slice(0, 24)}" was parked in the gray note row; a slot is free, so it goes on the table`);
-              plan.add(noteA2, { text: '', link: '', fill: 'reset', force: true }, 'task moved into a free slot');
+              plan.add(noteA2, { text: '', link: '', fill: 'light gray 1', tcolor: 'red', force: true }, 'task moved into a free slot (gray note row stays gray)');
               Object.assign(leads[kF], { t: nt2, ln: nx.ln, bg: COLORS.RED1, min: null });
             }
           }
@@ -1265,7 +1265,7 @@
       if (plan.get(na) || x.ln || !clean(x.t)) return;
       const tl = clean(x.t).toLowerCase();
       const fromAcc = dayEvents.some((ev) => ev.calN === rep.calN && ev.type === 1 && !ev.ref && /sales meeting|office meeting|manager meeting|check-?ins?|weekly|1 ?vs ?1|1:1/i.test(ev.title) && tl.startsWith(`${fmtTask(ev.sMin)}-${fmtTask(ev.eMin)} ${ev.title}`.toLowerCase().slice(0, 40).trim()));
-      if (fromAcc) plan.add(na, { text: '', fill: 'reset', force: true }, `routine meeting note "${x.t.slice(0, 26)}" is not kept on the Lead Table - removed`);
+      if (fromAcc) plan.add(na, { text: '', fill: 'light gray 1', force: true }, `routine meeting note "${x.t.slice(0, 26)}" is not kept on the Lead Table - removed`);
     });
 
     // ---- E4. Gray note row: a note with nothing behind it in AccuLynx is removed (future days only) ----
@@ -1479,6 +1479,17 @@
       const have = x.fg === '#ffffff' ? SWATCH.WHITE : (x.fg === '#1155cc' ? SWATCH.LINKBLUE : (x.fg === '#000000' || !x.fg ? SWATCH.BLACK : 'other'));
       if (have !== want && !(want === SWATCH.BLACK && x.fg === GRAY_DNF)) plan.add(addr, { tcolor: want }, `letters were ${x.fg || 'default'} on ${x.bg || 'white'} - set to ${want}`);
     }));
+
+    // ---- G2. the gray note row is gray: an empty note cell that turned white (an earlier run cleared it) gets its gray back ----
+    reps.forEach((rep) => {
+      if (rep.gone) return;
+      const na = `${rep.col}${block.note}`; const x = cell(na); const p0 = plan.get(na);
+      if (p0 && (p0.fill || (p0.text !== undefined && clean(p0.text)))) return;
+      if ((p0 && p0.text !== undefined ? clean(p0.text) : clean(x.t)) || x.ln) return;
+      const neighbors = CONFIG.REP_COLS.filter((c) => c !== rep.col).map((c) => cell(`${c}${block.note}`).bg);
+      const gray = neighbors.filter((b) => b === '#d9d9d9').length;
+      if (gray >= 5 && isWhiteBg(x.bg)) plan.add(na, { fill: 'light gray 1' }, 'gray note row: cell had lost its gray');
+    });
 
     // ---- G. report-only checks ----
     const slotCellsAll = {}; slotRows.forEach((rr) => CONFIG.REP_COLS.forEach((cc) => { const id0 = jobIdOf(cell(`${cc}${rr}`).ln); if (id0) (slotCellsAll[id0] = slotCellsAll[id0] || []).push(`${cc}${rr}`); }));
@@ -1871,7 +1882,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.18.3.');
+    ui.log('Script version 1.18.4.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
