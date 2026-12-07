@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Enter Lead (GroupMe → AccuLynx)
 // @namespace    amos-exteriors
-// @version      6.2.3
+// @version      6.2.4
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/enter-lead.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/enter-lead.user.js
 // @description  Adds an "Enter Lead" button under every lead message in GroupMe. Click it to enter THAT lead into AccuLynx (Needs Confirmed, notes, photo, comments) – v6: with the Mars Lead Form script installed it opens that form pre-filled for review instead and reply "entering" to the lead message, and comment "entered" when finished.
@@ -411,10 +411,23 @@
   }
   // marketer says "call Monday" / "call tomorrow at 3" → that day at 6 AM (the time they ask for is ignored, only noted)
   function callRequest(lead) {
+    const ci = callIn(lead); if (ci) return ci.text.charAt(0).toUpperCase() + ci.text.slice(1);
     const m = (lead.raw || '').match(/\bcall\b[^.\n]{0,30}?\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|tmrw|today)\b[^.\n]*/i);
     return m ? m[0].replace(/\s+/g, ' ').trim() : '';
   }
+  // 6.2.4: "call in 3 months" / "please call back in 2 wks" / "call in a year" -> that far out (a work day, 6 AM), not tomorrow
+  function callInRegex() { return /\bcall\b[^.\n]{0,25}?\bin\s+(\d{1,2}|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*(days?|weeks?|wks?|months?|mons?|mos?|years?|yrs?)\b/i; }
+  function callIn(lead) {
+    const m = (lead.raw || '').match(callInRegex()); if (!m) return null;
+    const W = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+    const n = /^\d+$/.test(m[1]) ? +m[1] : (W[m[1].toLowerCase()] || 1), u = m[2].toLowerCase()[0] === 'd' ? 'd' : m[2].toLowerCase()[0] === 'w' ? 'w' : (m[2].toLowerCase()[0] === 'y' ? 'y' : 'm');
+    const d = new Date(); d.setHours(0, 0, 0, 0);
+    if (u === 'd') d.setDate(d.getDate() + n); else if (u === 'w') d.setDate(d.getDate() + 7 * n); else if (u === 'y') d.setFullYear(d.getFullYear() + n); else d.setMonth(d.getMonth() + n);
+    while (d.getDay() === 0) d.setDate(d.getDate() + 1);          // never Sunday
+    return { date: d, text: m[0].replace(/\s+/g, ' ').trim() };
+  }
   function callDate(lead) {
+    const ci = callIn(lead); if (ci) return ci.date;
     const m = (lead.raw || '').match(/\bcall\b[^.\n]{0,30}?\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|tmrw|today)\b/i);
     if (!m) return null;
     const now = new Date(), d = new Date(now.getFullYear(), now.getMonth(), now.getDate()), w = m[1].toLowerCase();

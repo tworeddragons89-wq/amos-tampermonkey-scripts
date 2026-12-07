@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.10.5
+// @version      1.10.6
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -1606,10 +1606,11 @@
     await typeInto(street, ad.street);
     street.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: ' ' }));
     const want = (ad.city || L.city || '').toLowerCase(), num = (ad.street.match(/^\d+/) || [''])[0];
+    const wantZip = ad.zip || '';        // 1.10.6: only accept a suggestion with the ZIP the rep wrote - a different street suffix/ZIP (Dr 46229 -> Road 46227) is a different house
     const pick = await waitFor(() => {
       const items = [...document.querySelectorAll('li.refinement-controls__search-result, .refinement-controls__search-results li')].filter(visible);
-      return items.find(i => i.textContent.trim().startsWith(num) && want && i.textContent.toLowerCase().includes(want) && /,\s*IN,/i.test(i.textContent)) ||
-             (!want && items.find(i => i.textContent.trim().startsWith(num) && /,\s*IN,/i.test(i.textContent)));
+      const okItem = i => i.textContent.trim().startsWith(num) && /,\s*IN,/i.test(i.textContent) && (!wantZip || i.textContent.includes(wantZip));
+      return items.find(i => okItem(i) && want && i.textContent.toLowerCase().includes(want)) || (!want && items.find(okItem));
     }, 5000, 300);
     if (pick) { fire(pick); await sleep(1500); }
     street.dispatchEvent(new Event('blur', { bubbles: true })); street.blur(); await sleep(800);
@@ -1689,7 +1690,12 @@
     const p = L.pin || (L.geo ? { lat: L.geo.lat, lon: L.geo.lon } : null);
     if (!p) throw new Error('no map location');
     const bbox = [p.lon - 0.0008, p.lat - 0.0005, p.lon + 0.0008, p.lat + 0.0005].join(',');
-    return fetchBlob('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/export?bbox=' + bbox + '&bboxSR=4326&imageSR=3857&size=1000,750&format=jpg&f=image', 2);
+    let lastErr;       // 1.10.6: the imagery server answers HTTP 500 now and then - retry smaller sizes before giving up
+    for (const sz of ['1000,750', '800,600', '640,480', '1000,750']) {
+      try { return await fetchBlob('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/export?bbox=' + bbox + '&bboxSR=4326&imageSR=3857&size=' + sz + '&format=jpg&f=image', 2); }
+      catch (e) { lastErr = e; await sleep(2500); }
+    }
+    throw lastErr;
   }
   async function uploadPhotos(files, retry = 1) {
     const upBtn = () => [...document.querySelectorAll('button')].find(b => visible(b) && b.textContent.trim() === 'Upload');
@@ -2008,6 +2014,7 @@
         await sleep(2500);
         if (!(await waitFor(() => bodyText().toLowerCase().includes(L.last.toLowerCase()), 30000, 500))) throw new Error('the new job page did not load after Save - look for the job in AccuLynx');
         L.jobId = m[1]; saveL(L);
+        { const adv = splitAddress(L.address), hdr = bodyText(); if (adv.zip && !hdr.includes(adv.zip)) problem(L, 'The address AccuLynx kept does not show ZIP ' + adv.zip + ' - compare it with the lead sheet and fix it by hand'); }
         progress(L, 'lead created - adding pictures…');
         return go(L, 'photos', '/jobphotos');
       }
@@ -2074,6 +2081,10 @@
           const typed = clean(L.first + ' ' + L.last);
           const nm = x => x.toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
           if (jobName && typed && nm(jobName) !== nm(typed) && !L.nameFlagged) { L.nameFlagged = true; problem(L, 'The old job is named "' + jobName + '" but you typed "' + typed + '" - change the contact name by hand if needed'); }
+          // 1.10.6: a revived job keeps its OLD Trade - say so when it does not match this lead's products
+          const trDt = [...document.querySelectorAll('dt')].find(e => e.textContent.trim() === 'Trade:');
+          const trTxt = trDt && trDt.nextElementSibling ? clean(trDt.nextElementSibling.textContent) : '';
+          if (trTxt && L.trades && L.trades.length && !L.tradeFlagged && !L.trades.every(t => trTxt.toLowerCase().includes(t.toLowerCase().split(/[ /]/)[0]))) { L.tradeFlagged = true; problem(L, 'The old job\'s Trade is "' + trTxt + '" but this lead is for ' + L.trades.join(', ') + ' - change the Trade by hand'); }
         }
         // existing (revived / duplicate) jobs also get the Street View + overview pictures, same as a new lead
         if (L.plan.kind === 'revive' && !L.photosDone) { L.photosDone = true; saveL(L); return go(L, 'photos', '/jobphotos'); }
