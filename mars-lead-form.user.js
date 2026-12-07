@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.10.6
+// @version      1.10.7
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -2085,6 +2085,10 @@
           const trDt = [...document.querySelectorAll('dt')].find(e => e.textContent.trim() === 'Trade:');
           const trTxt = trDt && trDt.nextElementSibling ? clean(trDt.nextElementSibling.textContent) : '';
           if (trTxt && L.trades && L.trades.length && !L.tradeFlagged && !L.trades.every(t => trTxt.toLowerCase().includes(t.toLowerCase().split(/[ /]/)[0]))) { L.tradeFlagged = true; problem(L, 'The old job\'s Trade is "' + trTxt + '" but this lead is for ' + L.trades.join(', ') + ' - change the Trade by hand'); }
+          // 1.10.7: a revived job keeps its OLD contact email - say so when the lead's email is not on it
+          const emDt = [...document.querySelectorAll('dt')].find(e => e.textContent.trim() === 'Email:');
+          const emTxt = emDt && emDt.nextElementSibling ? clean(emDt.nextElementSibling.textContent).toLowerCase() : '';
+          if (L.email && L.email.toLowerCase() !== (CONFIG.DEFAULT_EMAIL || '').toLowerCase() && !L.emailFlagged && !emTxt.includes(L.email.toLowerCase())) { L.emailFlagged = true; problem(L, 'The old contact does not have the email ' + L.email + ' - add it by hand'); }
         }
         // existing (revived / duplicate) jobs also get the Street View + overview pictures, same as a new lead
         if (L.plan.kind === 'revive' && !L.photosDone) { L.photosDone = true; saveL(L); return go(L, 'photos', '/jobphotos'); }
