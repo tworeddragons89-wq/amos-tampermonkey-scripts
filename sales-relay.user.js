@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Sales Relay (GroupMe -> Google Chat)
 // @namespace    amos-exteriors
-// @version      1.0.0
+// @version      1.0.1
 // @description  Watches sales reps' personal GroupMe threads and instantly posts every new rep message to a Google Chat space, @mentioning everyone so they get notified.
 // @match        https://web.groupme.com/*
 // @grant        GM_getValue
@@ -28,6 +28,13 @@
   const set = (k, v) => GM_setValue(k, v);
 
   let running = false;
+  function log(line) {
+    const l = get('log', []);
+    l.unshift(new Date().toLocaleTimeString() + '  ' + line);
+    set('log', l.slice(0, 40));
+    const el = document.getElementById('amos-relay-log');
+    if (el) el.textContent = get('log', []).join('\n');
+  }
   let lastStatus = 'Starting...';
   let meCache = null;
 
@@ -35,7 +42,7 @@
   function request(method, url, headers, body) {
     return new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
-        method, url, headers: headers || {}, data: body || null, timeout: 20000,
+        method, url, headers: headers || {}, data: body || null, timeout: 20000, nocache: true,
         onload: resolve,
         onerror: () => reject(new Error('Network error')),
         ontimeout: () => reject(new Error('Timed out')),
@@ -44,7 +51,9 @@
   }
 
   async function groupme(path) {
-    const r = await request('GET', 'https://api.groupme.com/v3' + path, { 'X-Access-Token': get('token', '') });
+    const sep = path.includes('?') ? '&' : '?';
+    const r = await request('GET', 'https://api.groupme.com/v3' + path + sep + '_=' + Date.now(),
+      { 'X-Access-Token': get('token', ''), 'Cache-Control': 'no-cache' });
     if (r.status === 304) return null;
     if (r.status === 401) throw new Error('GroupMe token was rejected - set it again');
     if (r.status < 200 || r.status >= 300) throw new Error('GroupMe error ' + r.status);
@@ -87,13 +96,14 @@
   }
 
   // ---------- Which messages get relayed ----------
-  function shouldRelay(m, me) {
-    if (m.system || m.sender_type !== 'user') return false;     // skip system notices and bots
-    if (String(m.user_id) === String(me.user_id || me.id)) return false; // skip your own posts (e.g. "current")
+  function skipReason(m, me) {
+    if (m.system || (m.sender_type && m.sender_type !== 'user')) return 'system/bot message';
+    const myIds = [me.user_id, me.id].filter(Boolean).map(String);
+    if (myIds.includes(String(m.user_id || m.sender_id))) return 'your own post';
     const excluded = get('excludeNames', '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
     const name = (m.name || '').toLowerCase();
-    if (excluded.some(x => name.includes(x))) return false;
-    return true;
+    if (excluded.some(x => name.includes(x))) return 'name on skip list';
+    return '';
   }
 
   function formatMessage(m, groupName) {
@@ -121,14 +131,15 @@
       body.thread = { threadKey };
     }
     const r = await request('POST', url, { 'Content-Type': 'application/json; charset=UTF-8' }, JSON.stringify(body));
-    if (r.status < 200 || r.status >= 300) throw new Error('Google Chat error ' + r.status);
+    if (r.status < 200 || r.status >= 300) throw new Error('Google Chat error ' + r.status + ' ' + (r.responseText || '').slice(0, 150));
   }
 
   async function flushQueue() {
     let queue = get('queue', []);
     while (queue.length) {
       const item = queue[0];
-      await postToChat(item.text, item.threadKey); // throws on failure -> item stays queued for next check
+      try { await postToChat(item.text, item.threadKey); } // on failure the item stays queued for next check
+      catch (e) { log('Google Chat refused the post: ' + e.message); throw e; }
       queue = get('queue', []);
       queue.shift();
       set('queue', queue);
@@ -157,30 +168,37 @@
     try {
       await flushQueue(); // retry anything that failed before
       const me = await getMe();
-      const watched = get('watched', {});
-      const seen = get('seen', {});
+      const watchedAtStart = get('watched', {});
       const groups = await listGroups();
+      if (!groups.length) throw new Error('GroupMe returned no chats');
+      let found = 0;
       for (const g of groups) {
-        if (!watched[g.id]) continue;
-        watched[g.id] = g.name;
+        if (!get('watched', {})[g.id]) continue; // always read fresh so a Save in the panel is never undone
+        found++;
         const lastId = g.messages && g.messages.last_message_id;
         if (!lastId) continue;
-        if (!seen[g.id]) { seen[g.id] = lastId; continue; } // first look: start from now, no history flood
-        if (seen[g.id] === lastId) continue;
+        const seen = get('seen', {});
+        if (!seen[g.id]) { seen[g.id] = lastId; set('seen', seen); log('Started watching ' + g.name); continue; }
+        if (seen[g.id] === lastId || !idLess(seen[g.id], lastId)) continue;
         const msgs = await messagesAfter(g.id, seen[g.id]);
+        log(g.name + ': ' + msgs.length + ' new message(s)');
         const queue = get('queue', []);
         for (const m of msgs) {
-          if (shouldRelay(m, me)) queue.push({ text: formatMessage(m, g.name), threadKey: 'groupme-' + g.id });
+          const why = skipReason(m, me);
+          if (why) log('  skipped ' + (m.name || '?') + ' (' + why + ')');
+          else { queue.push({ text: formatMessage(m, g.name), threadKey: 'groupme-' + g.id }); log('  queued ' + (m.name || '?')); }
           if (idLess(seen[g.id], m.id)) seen[g.id] = m.id;
         }
+        if (!msgs.length) seen[g.id] = lastId;
         set('queue', queue);
         set('seen', seen);
       }
-      set('watched', watched);
+      if (found < Object.keys(watchedAtStart).length) log('Note: ' + (Object.keys(watchedAtStart).length - found) + ' chosen thread(s) not found in your GroupMe list');
       await flushQueue();
       setStatus('ON · last check ' + new Date().toLocaleTimeString() + ' · relayed ' + get('sentCount', 0));
     } catch (e) {
       setStatus('Problem: ' + e.message + ' (will retry)');
+      log('Problem: ' + e.message);
     } finally {
       running = false;
     }
@@ -251,7 +269,14 @@
     p.appendChild(button('Names to skip', setExcludes));
     const tp = get('threadPerRep', true);
     p.appendChild(button((tp ? '☑' : '☐') + ' One Chat thread per rep', () => { set('threadPerRep', !tp); openPanel(); }));
+    p.appendChild(button('Check now', () => tick()));
     p.appendChild(button('Close', closePanel));
+    p.appendChild(el('div', 'Activity log', { fontWeight: 'bold', marginTop: '8px' }));
+    const lg = el('pre', get('log', []).join('\n') || '(nothing yet)', {
+      whiteSpace: 'pre-wrap', fontSize: '11px', background: '#f9fafb', padding: '6px', maxHeight: '180px', overflow: 'auto', margin: '4px 0 0',
+    });
+    lg.id = 'amos-relay-log';
+    p.appendChild(lg);
     document.body.appendChild(p);
   }
 
@@ -287,8 +312,9 @@
     if (!get('webhook', '')) { alert('Set the Google Chat webhook first.'); return; }
     try {
       await postToChat('<users/all> ✅ Sales Relay test - notifications from GroupMe are connected.', null);
+      log('Test sent to Google Chat');
       alert('Test sent. Check the Google Chat space.');
-    } catch (e) { alert('Test failed: ' + e.message); }
+    } catch (e) { log('Test failed: ' + e.message); alert('Test failed: ' + e.message); }
   }
 
   async function pickThreads() {
