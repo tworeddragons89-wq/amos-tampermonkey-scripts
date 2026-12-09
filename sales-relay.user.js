@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Sales Relay (GroupMe -> Google Chat)
 // @namespace    amos-exteriors
-// @version      1.0.4
+// @version      1.0.5
 // @description  Watches sales reps' personal GroupMe threads and instantly posts every new rep message to a Google Chat space, @mentioning everyone so they get notified.
 // @match        https://web.groupme.com/*
 // @grant        GM_getValue
@@ -27,9 +27,8 @@
   const get = (k, d) => GM_getValue(k, d);
   const set = (k, v) => GM_setValue(k, v);
 
-  // Office staff who post in reps' threads (e.g. "current") - their messages are not relayed.
-  const DEFAULT_SKIP = 'Stephanie, Chuck Crowley, Steve Newkirk, LeClaire, Jeremy Houchin, Hannah Beaver, TONY';
-  const skipList = () => get('excludeNames', DEFAULT_SKIP);
+  // Everyone's messages are relayed. Names typed into "Names to skip" (empty by default) are left out.
+  const skipList = () => get('skipNames', '');
   let running = false;
   function log(line) {
     const l = get('log', []);
@@ -101,8 +100,6 @@
   // ---------- Which messages get relayed ----------
   function skipReason(m, me) {
     if (m.system || (m.sender_type && m.sender_type !== 'user')) return 'system/bot message';
-    const myIds = [me.user_id, me.id].filter(Boolean).map(String);
-    if (myIds.includes(String(m.user_id || m.sender_id))) return 'your own post';
     const excluded = skipList().split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
     const name = (m.name || '').toLowerCase();
     if (excluded.some(x => name.includes(x))) return 'name on skip list';
@@ -305,9 +302,9 @@
   }
 
   function setExcludes() {
-    const v = prompt('Messages from these people will NOT be relayed (comma separated, part of a name is fine). Your own posts are always skipped.', skipList());
+    const v = prompt('Messages from these people will NOT be relayed (comma separated, part of a name is fine). Leave empty to relay everyone.', skipList());
     if (v === null) return;
-    set('excludeNames', v);
+    set('skipNames', v);
     openPanel();
   }
 
