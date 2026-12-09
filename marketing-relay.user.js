@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Marketing Relay (GroupMe -> Google Chat)
 // @namespace    amos-exteriors-marketing
-// @version      1.0.3
+// @version      1.0.4
 // @description  Watches marketers' personal GroupMe threads (OG Street Sharks and Events Team) and posts every new message to the Marketing COMM's Google Chat space.
 // @match        https://web.groupme.com/*
 // @grant        GM_getValue
@@ -107,7 +107,7 @@
     return '';
   }
 
-  function formatMessage(m, groupName) {
+  function formatMessage(m, groupName, groupId) {
     const who = m.name || 'Someone';
     const lines = ['*' + who + '*' + (groupName && groupName.trim().toLowerCase() !== who.trim().toLowerCase() ? ' · ' + groupName : '')];
     if (m.text) lines.push(m.text);
@@ -116,6 +116,7 @@
       else if (a.type === 'location') lines.push('https://maps.google.com/?q=' + a.lat + ',' + a.lng);
       else if (a.type === 'file') lines.push('(file in GroupMe)');
     });
+    if (groupId) lines.push('https://web.groupme.com/chats/group/' + groupId);
     return lines.join('\n');
   }
 
@@ -184,7 +185,7 @@
           const why = skipReason(m, me);
           if (why) log('  skipped ' + (m.name || '?') + ' (' + why + ')');
           else {
-            const txt = formatMessage(m, g.name);
+            const txt = formatMessage(m, g.name, g.id);
             queue.push({ text: txt, threadKey: 'groupme-' + g.id });
             if (get('masterWebhook', '')) queue.push({ text: '[' + RELAY_TAG + '] ' + txt, master: true });
             log('  queued ' + (m.name || '?'));

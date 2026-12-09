@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos MARS Relay (GroupMe -> Google Chat)
 // @namespace    amos-exteriors-mars
-// @version      1.0.1
+// @version      1.0.2
 // @description  Watches the MARS GroupMe threads and posts every new message to the MARS COMM's Google Chat space.
 // @match        https://web.groupme.com/*
 // @grant        GM_getValue
@@ -104,18 +104,20 @@
     const excluded = skipList().split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
     const name = (m.name || '').toLowerCase();
     if (excluded.some(x => name.includes(x))) return 'name on skip list';
+    const atts = m.attachments || [];
+    if (!(m.text || '').trim() && atts.length && atts.every(a => a.type === 'image' || a.type === 'linked_image' || a.type === 'video')) return 'photo only';
     return '';
   }
 
-  function formatMessage(m, groupName) {
+  function formatMessage(m, groupName, groupId) {
     const who = m.name || 'Someone';
     const lines = ['*' + who + '*' + (groupName && groupName.trim().toLowerCase() !== who.trim().toLowerCase() ? ' · ' + groupName : '')];
     if (m.text) lines.push(m.text);
     (m.attachments || []).forEach(a => {
-      if (a.type === 'image' || a.type === 'linked_image' || a.type === 'video') lines.push(a.url);
-      else if (a.type === 'location') lines.push('https://maps.google.com/?q=' + a.lat + ',' + a.lng);
+      if (a.type === 'location') lines.push('https://maps.google.com/?q=' + a.lat + ',' + a.lng);
       else if (a.type === 'file') lines.push('(file in GroupMe)');
     });
+    if (groupId) lines.push('https://web.groupme.com/chats/group/' + groupId);
     return lines.join('\n');
   }
 
@@ -184,7 +186,7 @@
           const why = skipReason(m, me);
           if (why) log('  skipped ' + (m.name || '?') + ' (' + why + ')');
           else {
-            const txt = formatMessage(m, g.name);
+            const txt = formatMessage(m, g.name, g.id);
             queue.push({ text: txt, threadKey: 'groupme-' + g.id });
             if (get('masterWebhook', '')) queue.push({ text: '[' + RELAY_TAG + '] ' + txt, master: true });
             log('  queued ' + (m.name || '?'));
