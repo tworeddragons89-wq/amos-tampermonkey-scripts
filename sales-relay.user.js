@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Sales Relay (GroupMe -> Google Chat)
 // @namespace    amos-exteriors
-// @version      1.0.3
+// @version      1.0.4
 // @description  Watches sales reps' personal GroupMe threads and instantly posts every new rep message to a Google Chat space, @mentioning everyone so they get notified.
 // @match        https://web.groupme.com/*
 // @grant        GM_getValue
@@ -113,7 +113,7 @@
     const when = new Date(m.created_at * 1000).toLocaleString('en-US', {
       timeZone: 'America/New_York', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit',
     });
-    const lines = ['<users/all> 📣 *' + (m.name || 'Rep') + '* posted in *' + groupName + '*'];
+    const lines = ['📣 *' + (m.name || 'Rep') + '* posted in *' + groupName + '*'];
     if (m.text) lines.push(m.text);
     (m.attachments || []).forEach(a => {
       if (a.type === 'image' || a.type === 'linked_image') lines.push('📷 Photo: ' + a.url);
@@ -314,7 +314,7 @@
   async function sendTest() {
     if (!get('webhook', '')) { alert('Set the Google Chat webhook first.'); return; }
     try {
-      await postToChat('<users/all> ✅ Sales Relay test - notifications from GroupMe are connected.', null);
+      await postToChat('✅ Sales Relay test - notifications from GroupMe are connected.', null);
       log('Test sent to Google Chat');
       alert('Test sent. Check the Google Chat space.');
     } catch (e) { log('Test failed: ' + e.message); alert('Test failed: ' + e.message); }
