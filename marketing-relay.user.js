@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Marketing Relay (GroupMe -> Google Chat)
 // @namespace    amos-exteriors-marketing
-// @version      1.0.5
+// @version      1.0.6
 // @description  Watches marketers' personal GroupMe threads (OG Street Sharks and Events Team) and posts every new message to the Marketing COMM's Google Chat space.
 // @match        https://web.groupme.com/*
 // @grant        GM_getValue
@@ -19,7 +19,7 @@
   'use strict';
 
   // ---------- Settings ----------
-  const POLL_SECONDS = 15;          // how often to check GroupMe
+  const POLL_SECONDS = 30;          // how often to check GroupMe
   const SEND_GAP_MS = 1100;         // Google Chat allows ~1 message/second per space
   const LEADER_TIMEOUT_MS = 45000;  // only one GroupMe tab relays at a time
 
@@ -68,14 +68,20 @@
     return meCache;
   }
 
+  // The 3 relay scripts share one chat-list fetch (cached in the page for 25 s) so GroupMe is not asked 3x as often.
   async function listGroups() {
+    try {
+      const c = JSON.parse(localStorage.getItem('amosGroupsCache') || 'null');
+      if (c && Date.now() - c.t < 25000 && c.data && c.data.length) return c.data;
+    } catch (e) {}
     const all = [];
     for (let page = 1; page <= 20; page++) {
       const batch = await groupme('/groups?per_page=100&omit=memberships&page=' + page);
       if (!batch || !batch.length) break;
-      all.push(...batch);
+      all.push(...batch.map(g => ({ id: g.id, name: g.name, messages: { last_message_id: g.messages && g.messages.last_message_id } })));
       if (batch.length < 100) break;
     }
+    try { localStorage.setItem('amosGroupsCache', JSON.stringify({ t: Date.now(), data: all })); } catch (e) {}
     return all;
   }
 
@@ -161,6 +167,7 @@
     if (running) return;
     if (!get('on', false)) { setStatus('OFF'); return; }
     if (!get('token', '') || !get('webhook', '')) { setStatus('Setup needed - open the panel'); return; }
+    if (Date.now() < (window.__amosPauseUntil || 0)) { setStatus('Problem: GroupMe is rate-limiting - waiting a minute'); return; }
     if (!isLeader()) { setStatus('Another GroupMe tab is relaying'); return; }
     running = true;
     try {
@@ -200,6 +207,7 @@
       await flushQueue();
       setStatus('ON · last check ' + new Date().toLocaleTimeString() + ' · relayed ' + get('sentCount', 0));
     } catch (e) {
+      if (/429/.test(e.message)) window.__amosPauseUntil = Date.now() + 60000;
       setStatus('Problem: ' + e.message + ' (will retry)');
       log('Problem: ' + e.message);
     } finally {
