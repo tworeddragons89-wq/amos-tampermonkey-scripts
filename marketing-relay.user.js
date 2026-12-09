@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Marketing Relay (GroupMe -> Google Chat)
 // @namespace    amos-exteriors-marketing
-// @version      1.0.4
+// @version      1.0.5
 // @description  Watches marketers' personal GroupMe threads (OG Street Sharks and Events Team) and posts every new message to the Marketing COMM's Google Chat space.
 // @match        https://web.groupme.com/*
 // @grant        GM_getValue
@@ -216,7 +216,32 @@
   });
   btn.title = 'Marketing Relay - click for settings';
   btn.onclick = openPanel;
+  btn.className = 'amos-relay-btn';
   document.body.appendChild(btn);
+
+  // Hide/show all relay buttons (shared by the 3 relay scripts; remembered per browser)
+  const isHidden = () => { try { return localStorage.getItem('amosRelayHidden') === '1'; } catch (e) { return false; } };
+  function applyHidden() {
+    const h = isHidden();
+    document.querySelectorAll('.amos-relay-btn').forEach(b => { b.style.display = h ? 'none' : ''; });
+    if (h) ['amos-relay-panel', 'amos-mkt-panel', 'amos-mars-panel'].forEach(id => { const p = document.getElementById(id); if (p) p.style.display = 'none'; });
+    const t = document.getElementById('amos-relay-toggle');
+    if (t) { t.textContent = h ? '\u25B8' : '\u25C2'; t.title = h ? 'Show relay buttons (Alt+Shift+R)' : 'Hide relay buttons (Alt+Shift+R)'; }
+  }
+  function toggleHidden() { try { localStorage.setItem('amosRelayHidden', isHidden() ? '0' : '1'); } catch (e) {} applyHidden(); }
+  if (!document.getElementById('amos-relay-toggle')) {
+    const t = document.createElement('div');
+    t.id = 'amos-relay-toggle';
+    Object.assign(t.style, {
+      position: 'fixed', left: '0', bottom: '12px', zIndex: 1000000, width: '12px', padding: '8px 0',
+      background: 'rgba(107,114,128,.55)', color: '#fff', font: '11px Arial, sans-serif', textAlign: 'center',
+      borderRadius: '0 8px 8px 0', cursor: 'pointer', userSelect: 'none',
+    });
+    t.onclick = toggleHidden;
+    document.body.appendChild(t);
+    document.addEventListener('keydown', e => { if (e.altKey && e.shiftKey && e.code === 'KeyR') toggleHidden(); });
+  }
+  applyHidden();
 
   function setStatus(s) {
     lastStatus = s;
