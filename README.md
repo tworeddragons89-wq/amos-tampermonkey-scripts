@@ -32,6 +32,7 @@ Tampermonkey checks about once a day. To force it: click the Tampermonkey icon, 
 | Mars Lead Form | Green "+ LEAD" button next to CONF in GroupMe: in-house lead form with Check for Duplicate (AccuLynx, Street View, storm map, service area); Complete enters the lead in AccuLynx and the Lead Table | [Install](https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js) |
 | Speak-to-Text Mic | Draggable mic on every page: click into a text box, tap the mic and talk, and your words are typed in | [Install](https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/speak-to-text-mic.user.js) |
 | Sales Relay | Sends every new message in the reps' personal GroupMe threads to the Sales COMM's Activity Google Chat space and @mentions everyone (asks once for the GroupMe token and Chat webhook; works while GroupMe Web is open) | [Install](https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/sales-relay.user.js) |
+| Marketing Relay | Same as Sales Relay for the OG Street Sharks and Events Team marketers' personal threads, posting to the Marketing COMM's Google Chat space | [Install](https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/marketing-relay.user.js) |
 
 ## Rules for this page
 
