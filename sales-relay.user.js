@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Sales Relay (GroupMe -> Google Chat)
 // @namespace    amos-exteriors
-// @version      1.0.5
+// @version      1.0.6
 // @description  Watches sales reps' personal GroupMe threads and instantly posts every new rep message to a Google Chat space, @mentioning everyone so they get notified.
 // @match        https://web.groupme.com/*
 // @grant        GM_getValue
@@ -29,6 +29,7 @@
 
   // Everyone's messages are relayed. Names typed into "Names to skip" (empty by default) are left out.
   const skipList = () => get('skipNames', '');
+  const RELAY_TAG = 'Sales';
   let running = false;
   function log(line) {
     const l = get('log', []);
@@ -107,26 +108,22 @@
   }
 
   function formatMessage(m, groupName) {
-    const when = new Date(m.created_at * 1000).toLocaleString('en-US', {
-      timeZone: 'America/New_York', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit',
-    });
-    const lines = ['📣 *' + (m.name || 'Rep') + '* posted in *' + groupName + '*'];
+    const who = m.name || 'Someone';
+    const lines = ['*' + who + '*' + (groupName && groupName.trim().toLowerCase() !== who.trim().toLowerCase() ? ' · ' + groupName : '')];
     if (m.text) lines.push(m.text);
     (m.attachments || []).forEach(a => {
-      if (a.type === 'image' || a.type === 'linked_image') lines.push('📷 Photo: ' + a.url);
-      else if (a.type === 'video') lines.push('🎥 Video: ' + a.url);
-      else if (a.type === 'location') lines.push('📍 Location: ' + (a.name || '') + ' https://maps.google.com/?q=' + a.lat + ',' + a.lng);
-      else if (a.type === 'file') lines.push('📎 (file attached - open GroupMe to view)');
+      if (a.type === 'image' || a.type === 'linked_image' || a.type === 'video') lines.push(a.url);
+      else if (a.type === 'location') lines.push('https://maps.google.com/?q=' + a.lat + ',' + a.lng);
+      else if (a.type === 'file') lines.push('(file in GroupMe)');
     });
-    lines.push('🕒 ' + when + ' · open GroupMe: https://web.groupme.com/chats');
     return lines.join('\n');
   }
 
   // ---------- Google Chat ----------
-  async function postToChat(text, threadKey) {
-    let url = get('webhook', '');
+  async function postToChat(text, threadKey, overrideUrl) {
+    let url = overrideUrl || get('webhook', '');
     const body = { text };
-    if (threadKey && get('replyThreads', false)) {
+    if (threadKey && !overrideUrl && get('replyThreads', false)) {
       url += '&messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD';
       body.thread = { threadKey };
     }
@@ -138,7 +135,7 @@
     let queue = get('queue', []);
     while (queue.length) {
       const item = queue[0];
-      try { await postToChat(item.text, item.threadKey); } // on failure the item stays queued for next check
+      try { await postToChat(item.text, item.threadKey, item.master ? get('masterWebhook', '') : ''); } // on failure the item stays queued for next check
       catch (e) { log('Google Chat refused the post: ' + e.message); throw e; }
       queue = get('queue', []);
       queue.shift();
@@ -186,7 +183,12 @@
         for (const m of msgs) {
           const why = skipReason(m, me);
           if (why) log('  skipped ' + (m.name || '?') + ' (' + why + ')');
-          else { queue.push({ text: formatMessage(m, g.name), threadKey: 'groupme-' + g.id }); log('  queued ' + (m.name || '?')); }
+          else {
+            const txt = formatMessage(m, g.name);
+            queue.push({ text: txt, threadKey: 'groupme-' + g.id });
+            if (get('masterWebhook', '')) queue.push({ text: '[' + RELAY_TAG + '] ' + txt, master: true });
+            log('  queued ' + (m.name || '?'));
+          }
           if (idLess(seen[g.id], m.id)) seen[g.id] = m.id;
         }
         if (!msgs.length) seen[g.id] = lastId;
@@ -256,6 +258,7 @@
     const checks = [
       ['GroupMe token', !!get('token', '')],
       ['Google Chat webhook', !!get('webhook', '')],
+      ['Master COMM\'s webhook (optional)', !!get('masterWebhook', '')],
       ['Rep threads chosen', Object.keys(get('watched', {})).length],
     ];
     checks.forEach(([label, ok]) => p.appendChild(el('div', (ok ? '✅ ' : '⬜ ') + label + (typeof ok === 'number' ? ': ' + ok : ''))));
@@ -265,6 +268,7 @@
     p.appendChild(button('1. Set GroupMe token', setToken));
     p.appendChild(button('2. Set Google Chat webhook', setWebhook));
     p.appendChild(button('3. Choose rep threads', pickThreads));
+    p.appendChild(button('4. Set Master COMM\'s webhook', setMaster));
     p.appendChild(button('Send test to Google Chat', sendTest));
     p.appendChild(button('Names to skip', setExcludes));
     const tp = get('replyThreads', false);
@@ -298,6 +302,14 @@
     if (w === null) return;
     if (!w.trim().startsWith('https://chat.googleapis.com/v1/spaces/')) { alert('That does not look like a Google Chat webhook URL.'); return; }
     set('webhook', w.trim());
+    openPanel();
+  }
+
+  function setMaster() {
+    const w = prompt('Paste the Master COMM\'s webhook URL (leave empty to stop copying to Master):', get('masterWebhook', ''));
+    if (w === null) return;
+    if (w.trim() && !w.trim().startsWith('https://chat.googleapis.com/v1/spaces/')) { alert('That does not look like a Google Chat webhook URL.'); return; }
+    set('masterWebhook', w.trim());
     openPanel();
   }
 

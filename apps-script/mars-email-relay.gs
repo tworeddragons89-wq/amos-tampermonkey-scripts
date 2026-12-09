@@ -11,6 +11,7 @@
  *   1. Paste this file into a new project at script.google.com (signed in as Mars 2).
  *   2. Project Settings > Script Properties > add WEBHOOK_URL = the MARS COMM's webhook link.
  *   3. Run "setup" once and allow the permissions. It starts the 1-minute timer.
+ *   Optional: add MASTER_WEBHOOK_URL to also copy every post to Master COMM's.
  * Nothing secret is stored in this file.
  */
 
@@ -73,7 +74,9 @@ function checkEmail() {
 
     found.sort((a, b) => a.m.getDate() - b.m.getDate());
     found.forEach(({ src, m, id }) => {
-      post(format(src, m));
+      const text = format(src, m);
+      post(text);
+      postMaster('[MARS] ' + text);
       sent.push(id);
       Utilities.sleep(1100); // Google Chat allows about 1 message per second
     });
@@ -96,10 +99,9 @@ function matches(src, m) {
 }
 
 function format(src, m) {
-  const when = Utilities.formatDate(m.getDate(), 'America/New_York', 'M/d h:mm a');
   let body = src.clean(m.getPlainBody() || '');
   if (body.length > MAX_BODY) body = body.slice(0, MAX_BODY) + '…';
-  return src.icon + ' *' + src.label + '*  ·  ' + (m.getSubject() || '') + '\n' + body + '\n🕒 ' + when;
+  return '*' + src.label + '*\n' + body;
 }
 
 function tidy(text) {
@@ -126,8 +128,14 @@ function cleanWebform(t) {
   return lines.join('\n').replace(/: true$/gim, ' ✔');
 }
 
-function post(text) {
-  const url = PropertiesService.getScriptProperties().getProperty('WEBHOOK_URL');
+// Optional copy to the Master COMM's space (Script Property MASTER_WEBHOOK_URL).
+function postMaster(text) {
+  const url = PropertiesService.getScriptProperties().getProperty('MASTER_WEBHOOK_URL');
+  if (url) post(text, url);
+}
+
+function post(text, overrideUrl) {
+  const url = overrideUrl || PropertiesService.getScriptProperties().getProperty('WEBHOOK_URL');
   if (!url) throw new Error('Add WEBHOOK_URL in Project Settings > Script Properties');
   const res = UrlFetchApp.fetch(url, {
     method: 'post', contentType: 'application/json; charset=UTF-8',
