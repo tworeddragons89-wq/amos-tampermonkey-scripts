@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Marketing Relay (GroupMe -> Google Chat)
 // @namespace    amos-exteriors-marketing
-// @version      1.0.0
+// @version      1.0.1
 // @description  Watches marketers' personal GroupMe threads (OG Street Sharks and Events Team) and posts every new message to the Marketing COMM's Google Chat space.
 // @match        https://web.groupme.com/*
 // @grant        GM_getValue
@@ -246,7 +246,7 @@
   function openPanel() {
     closePanel();
     const p = el('div', null, {
-      position: 'fixed', left: '12px', bottom: '56px', width: '380px', maxHeight: '75vh', overflow: 'auto',
+      position: 'fixed', left: '140px', bottom: '56px', width: '380px', maxHeight: '75vh', overflow: 'auto',
       zIndex: 999999, background: '#fff', color: '#111', border: '1px solid #ccc', borderRadius: '10px',
       padding: '12px', font: '13px Arial, sans-serif', boxShadow: '0 4px 16px rgba(0,0,0,.25)',
     });
