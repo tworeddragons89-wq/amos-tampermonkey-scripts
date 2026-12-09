@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Sales Relay (GroupMe -> Google Chat)
 // @namespace    amos-exteriors
-// @version      1.0.1
+// @version      1.0.2
 // @description  Watches sales reps' personal GroupMe threads and instantly posts every new rep message to a Google Chat space, @mentioning everyone so they get notified.
 // @match        https://web.groupme.com/*
 // @grant        GM_getValue
@@ -126,7 +126,7 @@
   async function postToChat(text, threadKey) {
     let url = get('webhook', '');
     const body = { text };
-    if (threadKey && get('threadPerRep', true)) {
+    if (threadKey && get('replyThreads', false)) {
       url += '&messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD';
       body.thread = { threadKey };
     }
@@ -267,8 +267,8 @@
     p.appendChild(button('3. Choose rep threads', pickThreads));
     p.appendChild(button('Send test to Google Chat', sendTest));
     p.appendChild(button('Names to skip', setExcludes));
-    const tp = get('threadPerRep', true);
-    p.appendChild(button((tp ? '☑' : '☐') + ' One Chat thread per rep', () => { set('threadPerRep', !tp); openPanel(); }));
+    const tp = get('replyThreads', false);
+    p.appendChild(button((tp ? '☑' : '☐') + ' Separate Chat thread per rep', () => { set('replyThreads', !tp); openPanel(); }));
     p.appendChild(button('Check now', () => tick()));
     p.appendChild(button('Close', closePanel));
     p.appendChild(el('div', 'Activity log', { fontWeight: 'bold', marginTop: '8px' }));
