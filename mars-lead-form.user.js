@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.10.7
+// @version      1.10.8
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -1651,20 +1651,25 @@
     setValue(f('End Time'), hhmm(end)); f('End Time').dispatchEvent(new Event('blur', { bubbles: true })); await sleep(500);
     if (f('Start Time').value !== hhmm(start) || f('End Time').value !== hhmm(end)) problem(L, 'Appointment times did not take - check them');
     // ASSIGN TO goes LAST (after the date and time), tried up to 3 times - a lead saved without a rep lands in AccuLynx's Unassigned list
+    // 1.10.8: for "Mars 2" the typed text IS the whole name, so the typed letters alone looked like a picked rep, the list click never happened,
+    // the box went blank on Save and the lead landed in Unassigned. A rep only counts once the list entry ("Mars 2 (Confo)") is picked, not the typed letters.
+    const typedTxt = L.assign.slice(0, 10);
     const isWho = t => t === L.assign || t.startsWith(L.assign + ' ') || t.startsWith(L.assign + '(');
+    const picked = t => isWho(t) && t !== typedTxt;
     for (let attempt = 1; attempt <= 3; attempt++) {
       const asg = f('Assign to');
-      if (isWho(clean(asg.value || ''))) break;
+      if (picked(clean(asg.value || ''))) break;
       await typeInto(asg, L.assign.slice(0, 10)); await sleep(900);
       const who = await waitFor(() => [...document.querySelectorAll('li,div,span,a')].filter(e => visible(e) && e.innerText && isWho(e.innerText.trim()))
         .sort((x, y) => x.querySelectorAll('*').length - y.querySelectorAll('*').length)[0], 6000);
       if (who) { fire(who); await sleep(700); }
-      if (who && !isWho(clean(asg.value))) { const rad = who.closest('li,.form-v3-radio'); const lab2 = (rad && rad.querySelector('label,input')) || who; fire(lab2); await sleep(700); }
-      if (isWho(clean(f('Assign to').value || ''))) break;
+      if (who && !picked(clean(asg.value))) { const rad = who.closest('li,.form-v3-radio'); const lab2 = (rad && rad.querySelector('label,input')) || who; fire(lab2); await sleep(700); }
+      if (picked(clean(f('Assign to').value || ''))) break;
       await sleep(1200);
     }
     // if it still would not take, the job page assigns it right after saving (the verify step) - only reported if THAT fails too
-    if (!isWho(clean(f('Assign to').value || ''))) L.assignDeferred = true;
+    // 1.10.8: never Save without the rep - a lead saved with an empty rep goes to AccuLynx's Unassigned list and the job page never opens
+    if (!picked(clean(f('Assign to').value || ''))) throw new Error('could not pick "' + L.assign + '" in Assign to - nothing was saved, run Complete again');
     // last look before Save: the date and times must still be in the form (picking a rep can reset them)
     if (!f('Appointment Date').value && fp) { fp.setDate(start, true); await sleep(800); }
     if (!f('Appointment Date').value) throw new Error('the appointment date was lost before Save');
