@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.10.8
+// @version      1.10.9
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -1660,7 +1660,9 @@
       const asg = f('Assign to');
       if (picked(clean(asg.value || ''))) break;
       await typeInto(asg, L.assign.slice(0, 10)); await sleep(900);
-      const who = await waitFor(() => [...document.querySelectorAll('li,div,span,a')].filter(e => visible(e) && e.innerText && isWho(e.innerText.trim()))
+      // 1.10.9: look ONLY inside the Assign-to box - the logged-in user's name in AccuLynx's top bar is also "Mars 2 (Confo)" and was being clicked instead of the list entry
+      const scope = asg.closest('.form-v3-multiselect') || asg.closest('.lead-form-grid-row') || asg.closest('.section-group') || document;
+      const who = await waitFor(() => [...scope.querySelectorAll('li,div,span,a')].filter(e => visible(e) && e.innerText && isWho(e.innerText.trim()))
         .sort((x, y) => x.querySelectorAll('*').length - y.querySelectorAll('*').length)[0], 6000);
       if (who) { fire(who); await sleep(700); }
       if (who && !picked(clean(asg.value))) { const rad = who.closest('li,.form-v3-radio'); const lab2 = (rad && rad.querySelector('label,input')) || who; fire(lab2); await sleep(700); }
