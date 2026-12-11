@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Owner & Phone Lookup (AccuLynx)
 // @namespace    amos-exteriors
-// @version      1.0.8
+// @version      1.0.9
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js
 // @description  One-click button next to the customer name on an AccuLynx job. Finds the owner on onX Hunt, matching phone numbers on White Pages, and posts the result as a new comment.
@@ -84,14 +84,23 @@
   function normAddr(s) {
     return String(s || '').toUpperCase().replace(/[^A-Z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
   }
-  // Same house number and same first street word (so "WOODCLIFF DR" matches "Woodcliff Drive").
+  // Same house number and same street name, ignoring N/North style directions and suffixes
+  // ("324 N MAIN ST" matches "324 North Main Street").
+  const DIRS = new Set(['N', 'S', 'E', 'W', 'NE', 'NW', 'SE', 'SW', 'NORTH', 'SOUTH', 'EAST', 'WEST']);
+  function streetCore(tokens, numIdx) {
+    let j = numIdx + 1;
+    while (j < tokens.length - 1 && DIRS.has(tokens[j])) j++;
+    return tokens[j];
+  }
   function addressMatches(a, jobStreet) {
     const A = normAddr(a).split(' ');
     const B = normAddr(jobStreet).split(' ');
-    if (!A.length || !B.length) return false;
+    if (!A.length || !B.length || !B[0]) return false;
     const aIdx = A.indexOf(B[0]);
     if (aIdx < 0) return false;
-    return A[aIdx + 1] !== undefined && A[aIdx + 1] === B[1];
+    const want = streetCore(B, 0);
+    const got = streetCore(A, aIdx);
+    return !!want && want === got;
   }
   function parseOnxCard(text) {
     const lines = String(text || '').split('\n').map((l) => l.trim()).filter(Boolean);
@@ -147,10 +156,14 @@
   function buildComment(job, dateStr) {
     const L = [];
     // Banner depends only on onX Hunt listing a single person as owner
-    if (isSingleOwner(job.owner)) L.push('ONLY ONE OWNER LISTED');
+    if (job.taxMatch && isSingleOwner(job.owner)) L.push('ONLY ONE OWNER LISTED');
     L.push('OWNER & PHONE LOOKUP - ' + dateStr);
     L.push('Job address: ' + job.addrLine);
-    L.push('Owner (onX Hunt): ' + (job.owner || 'not found'));
+    if (job.onxUnverified) {
+      L.push('Owner (onX Hunt): NOT CONFIRMED - no parcel near this address on the map has this house as its tax address (closest one: ' + job.nearestTax + '). The owner may live elsewhere (rental) - check the county record.');
+    } else {
+      L.push('Owner (onX Hunt): ' + (job.owner || 'not found'));
+    }
     if (job.tax) {
       L.push('Owner tax address: ' + job.tax + (job.taxMatch ? ' (matches job address)' : ' (DIFFERENT from job address - owner may rent it out or live elsewhere)'));
     }
@@ -303,7 +316,7 @@
         try { tabs.onx.close(); } catch (e) {}
 
         if (!j.owner || isEntityOwner(j.owner)) {
-          setJob({ stage: 'skip_wp', skipReason: !j.owner ? 'no owner found' : 'owner looks like a company or trust' });
+          setJob({ stage: 'skip_wp', skipReason: j.onxUnverified ? 'owner not confirmed' : !j.owner ? 'no owner found' : 'owner looks like a company or trust' });
         } else {
           setJob({ stage: 'wp', wp: { phase: 'address', results: [] } });
           status('2/3 Checking White Pages...');
@@ -410,22 +423,33 @@
         const o = { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true };
         ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach((t) => cv.dispatchEvent(new (t.startsWith('pointer') ? PointerEvent : MouseEvent)(t, o)));
       };
-      const offsets = [[0, 6], [0, 24], [0, -20], [22, 6], [-22, 6], [0, 44], [0, -40], [44, 6], [-44, 6]];
-      let first = null, hit = null;
-      for (const [dx, dy] of offsets) {
+      // The address pin is often a few houses off, so search outward from it (nearest first)
+      // for the parcel whose tax address is the job address. Stop at the first match.
+      const pts = [];
+      for (let dx = -150; dx <= 150; dx += 24) for (let dy = -150; dy <= 150; dy += 24) if (dx * dx + dy * dy <= 150 * 150) pts.push([dx, dy + 6]);
+      pts.sort((p, q) => p[0] * p[0] + p[1] * p[1] - (q[0] * q[0] + q[1] * q[1]));
+      const deadline = Date.now() + 75000;
+      let first = null, hit = null, lastSig = '';
+      for (const [dx, dy] of pts) {
+        if (Date.now() > deadline) break;
         click(cx + dx, cy + dy);
-        await sleep(1800);
-        const card = parseOnxCard((document.querySelector('main') || document.body).innerText);
-        if (!card || !card.owner) continue;
+        const card = await waitFor(() => {
+          const c = parseOnxCard((document.querySelector('main') || document.body).innerText);
+          return c && c.owner && c.owner + '|' + c.tax !== lastSig ? c : null;
+        }, 650, 100);
+        if (!card) continue;
+        lastSig = card.owner + '|' + card.tax;
         if (!first) first = card;
         if (addressMatches(card.tax, j.street)) { hit = card; break; }
       }
-      const pick = hit || first;
-      if (!pick) return fail('no parcel with an owner found at the address pin');
-      setJob({
-        stage: 'onx_done', owner: pick.owner, tax: pick.tax, county: pick.county, taxMatch: !!hit,
-        onxNote: hit ? '' : 'Note: parcel was picked from the address pin on the map; its tax address differs, so double-check it is the right house.',
-      });
+      if (hit) {
+        setJob({ stage: 'onx_done', owner: hit.owner, tax: hit.tax, county: hit.county, taxMatch: true, onxNote: '' });
+      } else if (first) {
+        // Never name an owner we could not tie to this house (could be the neighbor, or an owner who lives elsewhere)
+        setJob({ stage: 'onx_done', owner: '', tax: '', taxMatch: false, onxUnverified: true, nearestTax: first.tax });
+      } else {
+        return fail('no parcel with an owner found near the address pin');
+      }
     } catch (e) {
       console.error('[Owner Lookup onX]', e);
       fail('onX error: ' + e.message);
