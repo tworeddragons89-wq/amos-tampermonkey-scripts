@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Owner & Phone Lookup (AccuLynx)
 // @namespace    amos-exteriors
-// @version      1.0.5
+// @version      1.0.6
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js
 // @description  One-click button next to the customer name on an AccuLynx job. Finds the owner on onX Hunt, matching phone numbers on White Pages, and posts the result as a new comment.
@@ -50,6 +50,12 @@
   }
   function ownerTokenSet(ownerRaw) {
     return new Set(nameTokens(ownerRaw));
+  }
+  // True when the onX owner string names one person (no "&", AND, ETUX, ETAL ... co-owner)
+  function isSingleOwner(ownerRaw) {
+    const o = String(ownerRaw || '').toUpperCase();
+    if (!o.trim() || isEntityOwner(o)) return false;
+    return !/&|\bAND\b|\bETUX\b|\bETAL\b|\bETVIR\b|;|\//.test(o);
   }
   function isEntityOwner(ownerRaw) {
     return ENTITY_RE.test(String(ownerRaw || '').toUpperCase().replace(/[.,]/g, ' '));
@@ -135,6 +141,9 @@
   }
   function buildComment(job, dateStr) {
     const L = [];
+    const wpInfo = job.wp || {};
+    const onlyOne = job.stage === 'wp_done' && isSingleOwner(job.owner) && wpInfo.residentCount === 1 && (wpInfo.results || []).length === 1;
+    if (onlyOne) L.push('ONLY ONE OWNER LISTED');
     L.push('OWNER & PHONE LOOKUP - ' + dateStr);
     L.push('Job address: ' + job.addrLine);
     L.push('Owner (onX Hunt): ' + (job.owner || 'not found'));
@@ -168,7 +177,7 @@
   /* =================== END PURE HELPERS =================== */
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { nameTokens, personMatchesOwner, isEntityOwner, streetSlug, wpAddressUrl, addressMatches, parseOnxCard, parseCardPhones, parsePersonPhones, buildComment, dedupePhones };
+    module.exports = { isSingleOwner, nameTokens, personMatchesOwner, isEntityOwner, streetSlug, wpAddressUrl, addressMatches, parseOnxCard, parseCardPhones, parsePersonPhones, buildComment, dedupePhones };
     return;
   }
 
@@ -352,7 +361,7 @@
       const postBtn = await waitFor(findPost, 8000);
       if (!postBtn) return false;
       postBtn.click();
-      const marker = text.split('\n')[0];
+      const marker = 'OWNER & PHONE LOOKUP';
       const posted = await waitFor(() => (!document.body.contains(ta) || ta.value === '') && document.body.innerText.includes(marker), 15000, 500);
       return !!posted;
     }
@@ -445,7 +454,13 @@
         if (!ready) return isBlocked() ? blocked() : failWith('address page had no residents list');
         const seen = new Set();
         const matches = [];
-        document.querySelectorAll('a[href*="/name/"]').forEach((a) => {
+        // Only the "Owners & Residents" list for this address (not the neighbors further down the page)
+        const heading = [...document.querySelectorAll('h1,h2,h3,h4,div,span,p')].find((e) => e.children.length === 0 && /^owners\s*&\s*residents$/i.test(e.textContent.trim()));
+        const endEl = [...document.querySelectorAll('a,button,div,span')].find((e) => e.children.length <= 2 && /^view all owner, resident/i.test(e.textContent.trim()));
+        const FOLLOW = Node.DOCUMENT_POSITION_FOLLOWING;
+        const resLinks = [...document.querySelectorAll('a[href*="/name/"]')].filter((a) => (!heading || (heading.compareDocumentPosition(a) & FOLLOW)) && (!endEl || (a.compareDocumentPosition(endEl) & FOLLOW)));
+        const residentCount = heading && endEl ? new Set(resLinks.map((a) => a.href)).size : null;
+        resLinks.forEach((a) => {
           const name = a.textContent.trim();
           const href = a.href;
           if (!name || seen.has(href) || !personMatchesOwner(name, j.owner)) return;
@@ -461,8 +476,8 @@
           const cp = parseCardPhones(best.innerText);
           matches.push({ name, href, phones: cp.phones, masked: cp.masked, locked: 0, addrMatch: true });
         });
-        if (!matches.length) return setJob({ stage: 'wp_done', wp: { phase: 'done', results: [] } });
-        setJob({ stage: 'wp_person', wp: { phase: 'people', results: matches, idx: 0 } });
+        if (!matches.length) return setJob({ stage: 'wp_done', wp: { phase: 'done', results: [], residentCount } });
+        setJob({ stage: 'wp_person', wp: { phase: 'people', results: matches, idx: 0, residentCount } });
         location.href = matches[0].href;
         return;
       }
