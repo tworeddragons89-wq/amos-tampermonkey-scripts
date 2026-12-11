@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.10.11
+// @version      1.10.12
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -1736,6 +1736,33 @@
     if (!await waitFor(() => /successfully uploaded/i.test(document.body.innerText) || !upBtn(), 60000)) throw new Error('upload did not confirm');
     await waitFor(() => !upBtn(), 30000, 500);
   }
+  // 1.10.12: a revived job whose old Lead Source is not in AccuLynx's Lead Source list any more (the field marketer left) gets the NEW lead's source
+  async function fixOldLeadSource(L) {
+    const saved = GM_getValue('mlf_sources', null);
+    const list = saved && saved.list ? saved.list : [];
+    if (!list.length) return 'no Lead Source list saved yet';
+    const dt = [...document.querySelectorAll('dt')].find(e => e.textContent.trim() === 'Lead Source:');
+    const cur = dt && dt.nextElementSibling ? clean(dt.nextElementSibling.textContent) : '';
+    const newOpt = list.find(o => o.text === L.leadSource);
+    if (!newOpt) return 'new source not in list';
+    if (cur && list.some(o => o.text === cur)) return 'current source still valid';     // a current employee: leave it alone
+    if (cur === L.leadSource) return 'already the new source';
+    const sec = await waitFor(() => [...document.querySelectorAll('section.editable')].find(x => /Initial Appt/.test(x.innerText)), 15000);
+    const pencil = sec && sec.querySelector('span.edit');
+    if (!pencil) throw new Error('Location Info pencil not found');
+    pencil.scrollIntoView({ block: 'center' }); pencil.click();
+    if (!await waitFor(() => /Edit Location Information/i.test(document.body.innerText), 8000)) throw new Error('location editor did not open');
+    const sel = await waitFor(() => [...document.querySelectorAll('select')].find(x => [...x.options].some(o => o.value === newOpt.value)), 8000);
+    if (!sel) throw new Error('Lead Source box not found');
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(sel, newOpt.value); sel.dispatchEvent(new Event('input', { bubbles: true })); sel.dispatchEvent(new Event('change', { bubbles: true }));
+    await sleep(600);
+    const save = [...document.querySelectorAll('button')].filter(x => visible(x) && x.innerText.trim() === 'Save').pop();
+    if (!save) throw new Error('Location Info Save not found');
+    save.click();
+    await waitFor(() => !/Edit Location Information/i.test(document.body.innerText) || /Location information saved/i.test(document.body.innerText), 10000);
+    await sleep(1500);
+    return 'changed "' + cur + '" to "' + L.leadSource + '"';
+  }
   async function setLocationPhoto() {
     const sec = () => [...document.querySelectorAll('section.editable')].find(x => /Initial Appt/.test(x.innerText));
     const hasImg = () => { const s = sec(); return !!(s && s.querySelector('img')); };
@@ -2107,6 +2134,10 @@
           const emTxt = emDt && emDt.nextElementSibling ? clean(emDt.nextElementSibling.textContent).toLowerCase() : '';
           if (L.email && L.email.toLowerCase() !== (CONFIG.DEFAULT_EMAIL || '').toLowerCase() && !L.emailFlagged && !emTxt.includes(L.email.toLowerCase())) { L.emailFlagged = true; problem(L, 'The old contact does not have the email ' + L.email + ' - add it by hand'); }
         }
+        if (L.plan.kind === 'revive' && !L.srcFixed) {
+          L.srcFixed = true; saveL(L);
+          try { L.srcNote = await fixOldLeadSource(L); } catch (e) { problem(L, 'Old job Lead Source: ' + e.message + ' - change it to "' + L.leadSource + '" by hand if the old source person left'); }
+        }
         // existing (revived / duplicate) jobs also get the Street View + overview pictures, same as a new lead
         if (L.plan.kind === 'revive' && !L.photosDone) { L.photosDone = true; saveL(L); return go(L, 'photos', '/jobphotos'); }
         return go(L, 'comments', '/communications');
@@ -2119,19 +2150,17 @@
         const src = 'Lead Source: ' + L.leadSource;
         try {
           if (L.plan.kind === 'revive') {
-            const newInfo = 'NEW LEAD INFO (' + new Date().toLocaleDateString('en-US') + ')\n' + L.notesText + '\n\n' + (L.plan.keepAppt ? 'Requested Appt (existing appointment NOT changed): ' : 'Initial Appt: ') + L.apptText;
-            if (!(await openNotesThread(['Lead Source:', 'Initial Appt'], true))) {
-              // an old job with no notes thread (only a "marked Dead" message): start a new job message instead
-              await postNewJobMessage(newInfo);
-              await postNewJobMessage(CONFIG.SIGNATURE);
-              L.commentsDone = true; saveL(L);
-              return go(L, 'task', '');
-            }
-            await replyInThread(newInfo);
+            // 1.10.12 (boss's rules): NEVER reply inside an old thread (that tags the old rep). Start a NEW Job Message at the top with
+            // the new lead's info, then reply in that new thread with the source tag, then "Claude".
+            const newInfo = 'NEW LEAD INFO (' + new Date().toLocaleDateString('en-US') + ')\n' + L.notesText;
+            const tag = L.leadSource + '\n' + (L.plan.keepAppt ? 'Requested Appt (existing appointment NOT changed): ' : 'Initial Appt: ') + L.apptText;
+            await postNewJobMessage(newInfo);
+            if (!(await openNotesThread(['NEW LEAD INFO'], false))) throw new Error('the new message thread did not open - post the source tag and "Claude" by hand');
+            await replyInThread(tag);
           } else {
             if (!(await openNotesThread([src, L.notesText.split('\n')[1] || src], false))) throw new Error('notes message not found in Communications');
             if (L.rawPost) await replyInThread(L.rawPost);
-            await replyInThread(src + '\nInitial Appt: ' + L.apptText);
+            await replyInThread(L.leadSource + '\nInitial Appt: ' + L.apptText);
           }
           await replyInThread(CONFIG.SIGNATURE);
         } catch (e) { problem(L, 'Comments: ' + e.message + ' - post the notes / "Claude" by hand'); }
@@ -2156,7 +2185,7 @@
       }
       if (L.step === 'done') {
         if (L.plan.kind === 'sold') problem(L, 'Previous customer ' + (L.crossRef || '') + ': add the QuickMeasure / Hover / EagleView reports to the new job by hand' + (L.plan.sellingRep ? ' (last sold by ' + L.plan.sellingRep + ', already in the notes)' : ''));
-        if (L.plan.kind === 'revive' && L.plan.overYear) problem(L, 'Original job is over 1 year old - change its Lead Source to "' + L.leadSource + '"');
+        if (L.plan.kind === 'revive' && L.plan.overYear && !/^changed/.test(L.srcNote || '')) problem(L, 'Original job is over 1 year old - change its Lead Source to "' + L.leadSource + '"');
         const probs = L.problems || [];
         const what = L.plan.kind === 'revive' ? 'existing job updated' : 'entered';
         progress(L, `${what}. ${L.sheetNote || ''}${probs.length ? ' | TO DO: ' + probs.join(' · ') : ''}`, { done: !probs.length, bad: probs.length > 0, jobId: L.jobId, fin: true });
