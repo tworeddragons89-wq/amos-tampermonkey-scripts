@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.10.9
+// @version      1.10.10
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -307,7 +307,12 @@
           let ok = false;
           if (kind === 'name') ok = !!f.last && blob.includes(f.last.toLowerCase()) && (!f.first || blob.includes(f.first.toLowerCase()));
           if (kind === 'phone') ok = blob.replace(/\D/g, '').includes(f.phone);
-          if (kind === 'address') ok = !!streetRe && streetRe.test(x.FullAddress || '');
+          if (kind === 'address') {
+            // 1.10.10: the street AND the town must match (340 Winding Way, Carmel is not 340 Winding Way, Anderson)
+            const fa = (x.FullAddress || '').toLowerCase();
+            const townOk = ad.zip ? fa.includes(String(ad.zip)) : (ad.city ? fa.includes(String(ad.city).toLowerCase()) : true);
+            ok = !!streetRe && streetRe.test(x.FullAddress || '') && townOk;
+          }
           if (kind === 'email') ok = blob.includes(f.email.toLowerCase());
           if (!ok) continue;
           const key = x.Id || x.Name;
@@ -1574,7 +1579,17 @@
   const myLead = () => { let id = null; try { id = sessionStorage.getItem('mlfWorker'); } catch (e) { /* ignore */ } return id && id === GM_getValue('mlf_active') ? id : null; };
   const stKey = id => 'mlf_state_' + id;
   // a Create New Lead page that is NOT a lead being entered by this script: put the + LEAD button next to its CONF button
-  { let w = null; try { w = sessionStorage.getItem('mlfWorker'); } catch (e) { /* ignore */ } if (/^\/lead\/new/i.test(location.pathname) && !hashId && !w) mountLeadForm(true); }
+  // 1.10.10: AccuLynx never reloads between pages, so the button is (re)checked every second instead of once at page load, and a
+  // leftover worker marker from a lead that already finished no longer hides it
+  { let mounted = false;
+    const maybeMount = () => {
+      if (mounted || !/^\/lead\/new/i.test(location.pathname) || hashId) return;
+      let w = null; try { w = sessionStorage.getItem('mlfWorker'); } catch (e) { /* ignore */ }
+      if (w && w === GM_getValue('mlf_active')) return;                  // this tab is really working a lead right now
+      if (w) { try { sessionStorage.removeItem('mlfWorker'); } catch (e) { /* ignore */ } }
+      mounted = true; mountLeadForm(true);
+    };
+    maybeMount(); setInterval(maybeMount, 1000); }
   const getL = id => (GM_getValue('mlf_queue', {}) || {})[id];
   const saveL = L => { const q = GM_getValue('mlf_queue', {}); q[L.id] = L; GM_setValue('mlf_queue', q); };
   function progress(L, msg, extra) {
