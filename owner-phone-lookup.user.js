@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Owner & Phone Lookup (AccuLynx)
 // @namespace    amos-exteriors
-// @version      1.0.7
+// @version      1.0.8
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js
 // @description  One-click button next to the customer name on an AccuLynx job. Finds the owner on onX Hunt, matching phone numbers on White Pages, and posts the result as a new comment.
@@ -48,8 +48,13 @@
   function nameTokens(s) {
     return String(s || '').toUpperCase().replace(/[^A-Z\s]/g, ' ').split(/\s+/).filter((t) => t && !NAME_SUFFIX.has(t));
   }
+  // Owner words, plus each pair of neighbours joined ("DE-HHALLENN" -> DE, HHALLENN, DEHHALLENN)
+  // so hyphenated or split names still match how White Pages writes them.
   function ownerTokenSet(ownerRaw) {
-    return new Set(nameTokens(ownerRaw));
+    const t = nameTokens(ownerRaw);
+    const set = new Set(t);
+    for (let i = 0; i + 1 < t.length; i++) set.add(t[i] + t[i + 1]);
+    return set;
   }
   // True when the onX owner string names one person (no "&", AND, ETUX, ETAL ... co-owner)
   function isSingleOwner(ownerRaw) {
