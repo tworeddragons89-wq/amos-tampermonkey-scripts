@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Owner & Phone Lookup (AccuLynx)
 // @namespace    amos-exteriors
-// @version      1.0.3
+// @version      1.0.4
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js
 // @description  One-click button next to the customer name on an AccuLynx job. Finds the owner on onX Hunt, matching phone numbers on White Pages, and posts the result as a new comment.
@@ -321,34 +321,39 @@
 
     function visible(e) { return e && e.offsetParent !== null; }
 
+    // The visible new-comment box (AccuLynx's current comment form; the old hidden one is ignored)
+    const commentBox = () => [...document.querySelectorAll('textarea')].find((t) => visible(t) && /ax-textarea__input/.test(t.className));
+
     async function postComment(text) {
-      let ta = document.querySelector('textarea[name="newComment-box"]');
-      if (!visible(ta)) {
+      if (!commentBox()) {
         const msgs = [...document.querySelectorAll('a')].find((a) => visible(a) && /^\s*Messages\b/.test(a.textContent));
         if (msgs) msgs.click();
         await sleep(1500);
       }
       const tab = await waitFor(() => [...document.querySelectorAll('[class*="ax-tabs__tab"]')].find((d) => visible(d) && d.textContent.trim() === 'Comment'), 10000);
       if (tab) tab.click();
-      ta = await waitFor(() => { const t = document.querySelector('textarea[name="newComment-box"]'); return visible(t) ? t : null; }, 10000);
+      await sleep(1200);
+      const ta = await waitFor(commentBox, 10000);
       if (!ta) return false;
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
       ta.focus();
       setter.call(ta, text);
       ta.dispatchEvent(new Event('input', { bubbles: true }));
       ta.dispatchEvent(new Event('change', { bubbles: true }));
-      await sleep(600);
-      let postBtn = null;
-      let c = ta;
-      for (let i = 0; i < 8 && c && !postBtn; i++) {
-        c = c.parentElement;
-        if (c) postBtn = [...c.querySelectorAll('button')].find((b) => visible(b) && b.textContent.trim() === 'Post' && !b.disabled);
-      }
-      if (!postBtn) postBtn = await waitFor(() => [...document.querySelectorAll('button')].find((b) => visible(b) && b.textContent.trim() === 'Post' && !b.disabled), 5000);
+      await sleep(700);
+      const findPost = () => {
+        let c = ta, b = null;
+        for (let i = 0; i < 8 && c && !b; i++) {
+          c = c.parentElement;
+          if (c) b = [...c.querySelectorAll('button')].find((x) => visible(x) && x.textContent.trim() === 'Post' && !x.disabled);
+        }
+        return b;
+      };
+      const postBtn = await waitFor(findPost, 8000);
       if (!postBtn) return false;
       postBtn.click();
       const marker = text.split('\n')[0];
-      const posted = await waitFor(() => (document.querySelector('textarea[name="newComment-box"]') || { value: '' }).value === '' && document.body.innerText.includes(marker), 15000, 500);
+      const posted = await waitFor(() => (!document.body.contains(ta) || ta.value === '') && document.body.innerText.includes(marker), 15000, 500);
       return !!posted;
     }
   }
