@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Owner & Phone Lookup (AccuLynx)
 // @namespace    amos-exteriors
-// @version      1.0.6
+// @version      1.0.7
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js
 // @description  One-click button next to the customer name on an AccuLynx job. Finds the owner on onX Hunt, matching phone numbers on White Pages, and posts the result as a new comment.
@@ -141,9 +141,8 @@
   }
   function buildComment(job, dateStr) {
     const L = [];
-    const wpInfo = job.wp || {};
-    const onlyOne = job.stage === 'wp_done' && isSingleOwner(job.owner) && wpInfo.residentCount === 1 && (wpInfo.results || []).length === 1;
-    if (onlyOne) L.push('ONLY ONE OWNER LISTED');
+    // Banner depends only on onX Hunt listing a single person as owner
+    if (isSingleOwner(job.owner)) L.push('ONLY ONE OWNER LISTED');
     L.push('OWNER & PHONE LOOKUP - ' + dateStr);
     L.push('Job address: ' + job.addrLine);
     L.push('Owner (onX Hunt): ' + (job.owner || 'not found'));
