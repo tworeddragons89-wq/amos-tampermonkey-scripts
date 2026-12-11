@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Owner & Phone Lookup (AccuLynx)
 // @namespace    amos-exteriors
-// @version      1.0.4
+// @version      1.0.5
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js
 // @description  One-click button next to the customer name on an AccuLynx job. Finds the owner on onX Hunt, matching phone numbers on White Pages, and posts the result as a new comment.
@@ -434,12 +434,15 @@
 
     try {
       await sleep(1500);
-      if (isBlocked()) return blocked();
+      if (isBlocked()) {
+        // a quick "checking your browser" page clears by itself; only a block that stays counts
+        const cleared = await waitFor(() => !isBlocked() || document.querySelector('a[href*="/name/"]'), 30000, 500);
+        if (!cleared) return blocked();
+      }
 
       if (j.stage === 'wp' && location.pathname.startsWith('/address/')) {
-        const ready = await waitFor(() => { if (isBlocked()) return 'blocked'; return document.querySelector('a[href*="/name/"]') ? 'ok' : null; }, 25000);
-        if (ready === 'blocked') return blocked();
-        if (!ready) return failWith('address page had no residents list');
+        const ready = await waitFor(() => (document.querySelector('a[href*="/name/"]') ? 'ok' : null), 30000);
+        if (!ready) return isBlocked() ? blocked() : failWith('address page had no residents list');
         const seen = new Set();
         const matches = [];
         document.querySelectorAll('a[href*="/name/"]').forEach((a) => {
@@ -466,9 +469,8 @@
 
       if (j.stage === 'wp_person' && location.pathname.startsWith('/name/')) {
         const wp = j.wp;
-        const ready = await waitFor(() => { if (isBlocked()) return 'blocked'; return /Landlines|Cell Phones|Contact Info/i.test(document.body.innerText) ? 'ok' : null; }, 25000);
-        if (ready === 'blocked') return blocked();
-        if (!ready) return failWith('person page did not load');
+        const ready = await waitFor(() => (/Landlines|Cell Phones|Contact Info/i.test(document.body.innerText) ? 'ok' : null), 30000);
+        if (!ready) return isBlocked() ? blocked() : failWith('person page did not load');
         const text = document.body.innerText;
         const pp = parsePersonPhones(text);
         const cur = wp.results[wp.idx];
