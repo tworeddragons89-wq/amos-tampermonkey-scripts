@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Owner & Phone Lookup (AccuLynx)
 // @namespace    amos-exteriors
-// @version      1.0.0
+// @version      1.0.1
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js
 // @description  One-click button next to the customer name on an AccuLynx job. Finds the owner on onX Hunt, matching phone numbers on White Pages, and posts the result as a new comment.
@@ -254,15 +254,20 @@
     }
 
     function readJobFromPage() {
-      const a = document.querySelector('a[href*="maps.google.com/maps?q="]');
       const n = nameEl();
-      if (!a || !n) return null;
-      const street = (a.querySelector('div > div') || a.querySelector('div') || {}).textContent;
-      const spans = [...a.querySelectorAll('span')].map((s) => s.textContent.trim().replace(/,$/, ''));
-      if (!street || spans.length < 3) return null;
-      const city = spans[0], state = spans[1], zip = (spans[2] || '').slice(0, 5);
-      const st = street.trim();
-      return { street: st, city, state, zip, jobName: n.textContent.trim(), addrLine: st + ', ' + city + ', ' + state + ' ' + zip };
+      if (!n) return null;
+      const anchors = [...document.querySelectorAll('.job-address a[href*="maps.google.com"], a[href*="maps.google.com/maps?q="]')];
+      for (const a of anchors) {
+        const box = a.querySelector('div');
+        const streetEl = box && box.querySelector('div');
+        const spans = box ? [...box.querySelectorAll(':scope > span')].map((x) => x.textContent.trim().replace(/,$/, '')) : [];
+        const st = streetEl ? streetEl.textContent.replace(/\s+/g, ' ').trim() : '';
+        if (st && spans.length >= 3 && /^[A-Z]{2}$/.test(spans[1])) {
+          const city = spans[0], state = spans[1], zip = (spans[2] || '').slice(0, 5);
+          return { street: st, city, state, zip, jobName: n.textContent.trim(), addrLine: st + ', ' + city + ', ' + state + ' ' + zip };
+        }
+      }
+      return null;
     }
 
     async function start() {
