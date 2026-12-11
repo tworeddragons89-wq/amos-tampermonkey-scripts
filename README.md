@@ -34,6 +34,7 @@ Tampermonkey checks about once a day. To force it: click the Tampermonkey icon, 
 | Sales Relay | Sends every new message in the reps' personal GroupMe threads to the Sales COMM's Activity Google Chat space and @mentions everyone (asks once for the GroupMe token and Chat webhook; works while GroupMe Web is open) | [Install](https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/sales-relay.user.js) |
 | Marketing Relay | Same as Sales Relay for the OG Street Sharks and Events Team marketers' personal threads, posting to the Marketing COMM's Google Chat space | [Install](https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/marketing-relay.user.js) |
 | MARS Relay | Same relay for the MARS GroupMe threads, posting to the MARS COMM's Google Chat space (the James Hardie, Moneypenny and website-lead emails come from apps-script/mars-email-relay.gs) | [Install](https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-relay.user.js) |
+| Owner & Phone Lookup | "OWNER LOOKUP" button next to the customer name on an AccuLynx job: finds the owner on onX Hunt and the phone numbers White Pages shows for that name and address, then posts them as a new comment | [Install](https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js) |
 
 ## Rules for this page
 
