@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Owner & Phone Lookup (AccuLynx)
 // @namespace    amos-exteriors
-// @version      1.0.1
+// @version      1.0.2
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js
 // @description  One-click button next to the customer name on an AccuLynx job. Finds the owner on onX Hunt, matching phone numbers on White Pages, and posts the result as a new comment.
@@ -366,6 +366,8 @@
       box.focus();
       setter.call(box, j.addrLine);
       box.dispatchEvent(new Event('input', { bubbles: true }));
+      // onX only runs its address search after key events, so send them too
+      ['keydown', 'keypress', 'keyup'].forEach((t) => box.dispatchEvent(new KeyboardEvent(t, { key: '7', code: 'Digit7', bubbles: true })));
 
       const num = j.street.split(/\s+/)[0];
       const row = await waitFor(() => {
