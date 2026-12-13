@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Speak-to-Text Mic
 // @namespace    amos-exteriors
-// @version      1.0
+// @version      1.1
 // @description  A small draggable mic on every page. Click into a text box, tap the mic, and talk. Your words are typed where your cursor is. Tap the mic again to stop.
 // @author       Andrew Thomas
 // @match        *://*/*
@@ -223,8 +223,9 @@
   host.id = 'stt-mic-host';
   host.style.cssText = `position:fixed;z-index:2147483647;width:${SIZE}px;height:${SIZE}px;left:0;top:0;`;
   const root = host.attachShadow({ mode: 'open' });
-  root.innerHTML = `
-    <style>
+  // Built with DOM calls (not innerHTML) so sites that require Trusted Types, like Google Docs, still work
+  const style = document.createElement('style');
+  style.textContent = `
       .mic{width:${SIZE}px;height:${SIZE}px;border-radius:50%;background:#2b5aa8;color:#fff;
         display:flex;align-items:center;justify-content:center;cursor:grab;user-select:none;
         touch-action:none;box-shadow:0 2px 8px rgba(0,0,0,.35);opacity:.85;transition:background .15s,opacity .15s}
@@ -237,13 +238,23 @@
         box-shadow:0 2px 8px rgba(0,0,0,.35);display:none;white-space:normal;pointer-events:none}
       .bubble.show{display:block}
       .bubble.left{left:0}.bubble.right{right:0}
-    </style>
-    <div class="bubble right"></div>
-    <div class="mic" title="Speak to text: click to start/stop, drag to move">
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
-        <path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/>
-      </svg>
-    </div>`;
+  `;
+  const bubbleEl = document.createElement('div');
+  bubbleEl.className = 'bubble right';
+  const micEl = document.createElement('div');
+  micEl.className = 'mic';
+  micEl.title = 'Speak to text: click to start/stop, drag to move';
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('width', '22');
+  svg.setAttribute('height', '22');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'currentColor');
+  const path = document.createElementNS(NS, 'path');
+  path.setAttribute('d', 'M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z');
+  svg.appendChild(path);
+  micEl.appendChild(svg);
+  root.append(style, bubbleEl, micEl);
   const mic = root.querySelector('.mic');
   const bubble = root.querySelector('.bubble');
 
