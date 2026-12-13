@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Speak-to-Text Mic
 // @namespace    amos-exteriors
-// @version      1.1
+// @version      1.2
 // @description  A small draggable mic on every page. Click into a text box, tap the mic, and talk. Your words are typed where your cursor is. Tap the mic again to stop.
 // @author       Andrew Thomas
 // @match        *://*/*
@@ -29,6 +29,7 @@
   let rec = null;
   let lastSpeech = 0;
   let toastTimer = null;
+  let docsTail = '';
 
   // ---------- which text box gets the words ----------
   function isEditable(el) {
@@ -101,10 +102,22 @@
   function insertText(field, raw) {
     const doc = field.ownerDocument;
     const win = doc.defaultView;
-    const text = tidy(raw, textBeforeCursor(field));
+    // Google Docs types through a hidden frame that ignores normal inserts, and its box is always empty,
+    // so there we paste the text in and remember what we last typed ourselves.
+    const isDocs = location.hostname === 'docs.google.com' && doc !== document;
+    const text = tidy(raw, isDocs ? docsTail : textBeforeCursor(field));
     if (!text) return;
 
     field.focus();
+    if (isDocs) {
+      try {
+        const dt = new win.DataTransfer();
+        dt.setData('text/plain', text);
+        field.dispatchEvent(new win.ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+        docsTail = (docsTail + text).slice(-20);
+        return;
+      } catch (e) { /* fall back to the normal method below */ }
+    }
     let ok = false;
     try { ok = doc.execCommand('insertText', false, text); } catch (e) { ok = false; }
     if (ok) return;
@@ -156,6 +169,7 @@
   function start() {
     wantListening = true;
     clipboardBuffer = '';
+    docsTail = '';
     lastSpeech = Date.now();
 
     rec = new SR();
