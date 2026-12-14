@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Owner & Phone Lookup (AccuLynx)
 // @namespace    amos-exteriors
-// @version      1.0.9
+// @version      1.0.10
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js
 // @description  One-click button next to the customer name on an AccuLynx job. Finds the owner on onX Hunt, matching phone numbers on White Pages, and posts the result as a new comment.
@@ -291,6 +291,17 @@
         if (st && spans.length >= 3 && /^[A-Z]{2}$/.test(spans[1])) {
           const city = spans[0], state = spans[1], zip = (spans[2] || '').slice(0, 5);
           return { street: st, city, state, zip, jobName: n.textContent.trim(), addrLine: st + ', ' + city + ', ' + state + ' ' + zip };
+        }
+      }
+      // Second layout: street is a plain text node inside the link, city is a span, "ST 12345" follows as text.
+      for (const a of anchors) {
+        const tn = [...a.childNodes].find((c) => c.nodeType === 3 && c.textContent.trim());
+        const cityEl = a.querySelector('span[ng-show*="Address.City"]');
+        const m = (a.textContent || '').replace(/\s+/g, ' ').match(/\b([A-Z]{2})\s+(\d{5})/);
+        if (tn && cityEl && m) {
+          const st = tn.textContent.replace(/\s+/g, ' ').trim();
+          const city = cityEl.textContent.trim().replace(/,$/, '');
+          if (st && city) return { street: st, city, state: m[1], zip: m[2], jobName: n.textContent.trim(), addrLine: st + ', ' + city + ', ' + m[1] + ' ' + m[2] };
         }
       }
       return null;
