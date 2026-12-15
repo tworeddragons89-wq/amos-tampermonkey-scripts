@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.18.8
+// @version      1.18.9
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -800,6 +800,23 @@
   const isOfficeCal = (calName) => CONFIG.OFFICE_CALENDARS.some((o) => normName(calName).includes(normName(o)));
   // "Brian Working Saturday no leads after 230pm" (9:00-2:30) marks when the rep IS available - it is not off time
   const isAvailNote = (t) => /\bworking\b/i.test(t) && !/not working|\boff\b/i.test(t);
+  // "No leads after 2", "Night off no leads after 230pm": a lead may still START before that time
+  const isLeadLimit = (t) => /\bno\b[\w\s]{0,15}\bleads?\b[\w\s]{0,6}\bafter\b/i.test(t);
+  const OFF_WORDS = /\boff\b|block|unavailable|vacation|pto|day ?-?off|home ?by|need to be|\bno\b[\w\s]{0,12}\bleads?\b|not working|time off|flying/i;
+  // Does this rep note take away the whole slot? (allDay, or it overlaps the slot's first lead + drive, and the slot is not still open later)
+  function blocksSlot(ev, slot) {
+    if (ev.allDay) return true;
+    if (isLeadLimit(ev.title)) {                                                     // no allowed start left in this slot?
+      const m = ev.title.match(/after\s*(\d{1,4})(?::(\d{2}))?/i);
+      const said = m ? rangeTokToMin(m[1]) : null;                                     // "after 3pm" / "after 230pm" / "after 2"
+      const limit = said !== null ? said + (m[2] ? +m[2] : 0) : ev.sMin;
+      return Math.min(limit, ev.sMin) <= slot.start;
+    }
+    const leadEnd = slot.start + CONFIG.LEAD_MIN + CONFIG.DRIVE_MIN;
+    if (!(ev.sMin <= leadEnd && ev.eMin > slot.start)) return false;   // a note starting exactly when the lead + drive would end still takes the slot (the office counts it that way)
+    if (OFF_WORDS.test(ev.title) && ev.sMin <= slot.start && ev.eMin <= slot.last) return false;   // off ends before the slot's last start: still partly open
+    return true;
+  }
   const isCxlTitle = (t) => /\b(cxl|cxld|cancel|cancelled|canceled|no[\s-]?show|noshow)\b|cxl/i.test(t);
   const isOffCell = (cell) => !!cell && !cell.ln && /^(SCHED(ULED)?\s*OFF|SO|NOW\s*OFF)(\s|$)/i.test(clean(cell.t));
   // Cells the office keeps in fixed places at the right of the Lead Pool: "PGT & Call 1st" (cyan) and "CANCELS" (yellow), plus cancelled leads parked there
@@ -1031,10 +1048,7 @@
             return;
           }
           CONFIG.SLOTS.forEach((slot, i) => {
-            const leadStart = slot.start, leadEnd = slot.start + CONFIG.LEAD_MIN + CONFIG.DRIVE_MIN;
-            const overlaps = ev.allDay || (ev.sMin <= leadEnd && ev.eMin > leadStart);
-            if (!overlaps) return;
-            if (!ev.allDay && ev.sMin <= slot.start && ev.eMin <= slot.last && /\boff\b|unavailable|time off/i.test(ev.title)) return;   // off ends before the slot's last start time: the slot is still partly open
+            if (!blocksSlot(ev, slot)) return;
             const addr = `${rep.col}${block.slots[i]}`;
             const x = cell(addr);
             if (plan.get(addr)) return;                         // an appointment already goes here
@@ -1056,8 +1070,13 @@
               return;
             }
             const sick = /\bsick\b/i.test(ev.title);
-            const isOff = !sick && (ev.allDay || /\boff\b|block|unavailable|vacation|pto|day ?-?off|home ?by|need to be|no leads|not working|time off/i.test(ev.title));
+            const coversMany = CONFIG.SLOTS.filter((s2) => blocksSlot(ev, s2)).length >= 2;   // a plain note that takes 2+ slots (e.g. "PipelineCleanUp-Home" 9-8) = off for those slots
+            const isOff = !sick && (ev.allDay || OFF_WORDS.test(ev.title) || coversMany);
             const plainNote = !sick && !isOff;
+            if (coversMany && !OFF_WORDS.test(ev.title) && !ev._noted) {
+              ev._noted = true; const na = `${rep.col}${block.note}`;
+              if (!clean(cell(na).t) && !plan.get(na)) plan.add(na, { text: `${fmtTask(ev.sMin)}-${fmtTask(ev.eMin)} ${ev.title}`.slice(0, 60), tcolor: 'red' }, `AccuLynx note "${ev.title}" behind the SCHED OFF cells`);
+            }
             if (plainNote) { if (ev._wrote) return; ev._wrote = true; }   // a plain note is written once (first slot it covers), as a task range
             const word = sick ? 'SICK' : (isOff ? 'SCHED OFF' : `${fmtTask(ev.sMin)}-${fmtTask(ev.eMin)} ${ev.title}`.slice(0, 40).trim());
             const fill = sick ? SWATCH.RED1 : (isOff ? SWATCH.RED2 : (late ? SWATCH.RED1 : SWATCH.RED2));
@@ -1088,7 +1107,7 @@
           const realNote = (ev) => !/paired|pair w|riding|ride[\s-]?along|shadow/i.test(ev.title) && (/\bsick\b/i.test(ev.title) || CONFIG.MEETING_TITLES.test(ev.title) || CONFIG.IGNORE_TITLES.test(ev.title) || CONFIG.OFF_TITLES.test(ev.title) || /\bblock|catch ?up|funeral|birthday|unavailable|time off|off day/i.test(ev.title) || ev.allDay);
           const own = ctx.ownCells && ctx.ownCells.has(addr);
           const partial = (ev) => !ev.allDay && ev.sMin <= slot.start && ev.eMin <= slot.last && /\boff\b|unavailable|time off/i.test(ev.title);   // off ends before the slot's last start: slot still partly open
-          const backed = [...offEvents.filter((ev) => !/paired|pair w|riding|ride[\s-]?along|shadow|follow ?-?up|appt|appointment|adjuster|inspection|sign ?-?up|walk ?through|photos?|measure/i.test(ev.title) && !partial(ev)), ...company].some((ev) => ev.allDay || (ev.sMin <= leadEnd && ev.eMin > leadStart));   // any rep note without a job link counts (Office Time, Need to be back, Christmas party, HOMEby...)
+          const backed = [...offEvents.filter((ev) => !/paired|pair w|riding|ride[\s-]?along|shadow|follow ?-?up|appt|appointment|adjuster|inspection|sign ?-?up|walk ?through|photos?|measure/i.test(ev.title) && !partial(ev)), ...company].some((ev) => blocksSlot(ev, slot));   // any rep note without a job link counts (Office Time, Need to be back, Christmas party, HOMEby...)
           if (backed) return;
           // SCHED OFF / SICK the office wrote (GroupMe / paper calendar) that AccuLynx does not show = light blue "LOOK AT ME": nothing is cleared
           if (isOffCell(x) || isSickCell) {
@@ -1922,7 +1941,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.18.8.');
+    ui.log('Script version 1.18.9.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
