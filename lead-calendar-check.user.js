@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.18.9
+// @version      1.18.10
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -1031,8 +1031,14 @@
             // touches is still open or holds a lead (a meeting on a day off needs no note)
             const matters = CONFIG.SLOTS.some((s, i) => { if (!(ev.sMin < s.last + CONFIG.LEAD_MIN && ev.eMin > s.start)) return false; const sc = cell(`${rep.col}${block.slots[i]}`); return !clean(sc.t) || !!sc.ln; });
             if (!matters) return;
+            if (ev.allDay) {                                   // an all-day meeting marker ("Nick Lead Sales Meeting") goes in the gray row; the slots follow the day's timed notes
+              const na0 = `${rep.col}${block.note}`;
+              if (!clean(cell(na0).t) && !plan.get(na0)) plan.add(na0, { text: `ALL DAY ${clean(ev.title)}`.slice(0, 60), tcolor: 'red' }, `AccuLynx all-day meeting "${clean(ev.title)}"`);
+              return;
+            }
             let wroteSlot = false;
             CONFIG.SLOTS.forEach((s2, i2) => {
+              if (wroteSlot) return;                                                  // a meeting is written once, in the first slot it covers
               if (!(ev.sMin <= s2.start + 30 && ev.eMin >= s2.start + 60)) return;     // covers the slot's start
               const sa = `${rep.col}${block.slots[i2]}`; if (clean(cell(sa).t) || plan.get(sa)) return;
               plan.add(sa, { text: `${fmtTask(ev.sMin)}-${fmtTask(ev.eMin)} ${meetingWords(ev.title)}`, fill: SWATCH.RED1, tcolor: SWATCH.WHITE }, `AccuLynx meeting ${fmtClock(ev.sMin)}-${fmtClock(ev.eMin)} covers the slot`);
@@ -1941,7 +1947,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.18.9.');
+    ui.log('Script version 1.18.10.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
