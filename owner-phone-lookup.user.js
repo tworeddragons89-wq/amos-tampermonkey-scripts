@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Owner & Phone Lookup (AccuLynx)
 // @namespace    amos-exteriors
-// @version      1.0.10
+// @version      1.0.11
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/owner-phone-lookup.user.js
 // @description  One-click button next to the customer name on an AccuLynx job. Finds the owner on onX Hunt, matching phone numbers on White Pages, and posts the result as a new comment.
@@ -359,7 +359,7 @@
     function visible(e) { return e && e.offsetParent !== null; }
 
     // The visible new-comment box (AccuLynx's current comment form; the old hidden one is ignored)
-    const commentBox = () => [...document.querySelectorAll('textarea')].find((t) => visible(t) && /ax-textarea__input/.test(t.className));
+    const commentBox = () => [...document.querySelectorAll('textarea')].find((t) => visible(t) && /(ax|accu)-textarea__(input|textarea)/.test(t.className));
 
     async function postComment(text) {
       if (!commentBox()) {
