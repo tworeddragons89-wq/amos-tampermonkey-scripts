@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Lead Calendar Check
 // @namespace    amos-exteriors-lead-table
-// @version      1.18.7
+// @version      1.18.8
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/lead-calendar-check.user.js
 // @description  Syncs a Lead Table week tab with the sales reps' AccuLynx calendars (fully automatic), then shows exactly what it changed and what it left for you.
@@ -591,7 +591,7 @@
     }
     if (/next week/.test(t)) { const nm = addDays(mondayOf(now), 7); return { start: nm, end: addDays(nm, 6), note: 'next week' }; }
     if (/this week/.test(t)) { const tm = mondayOf(now); return { start: tm, end: addDays(tm, 6), note: 'this week' }; }
-    const toks = t.match(/\d{1,2}\/\d{1,2}(?:\/\d{2,4})?/g) || [];
+    const toks = t.replace(/(\d{1,2})\.(\d{1,2})\.(\d{2,4})/g, '$1/$2/$3').match(/\d{1,2}\/\d{1,2}(?:\/\d{2,4})?/g) || [];   // "12.21.26-12.26.26" (the tab name) works too
     if (!toks.length) throw new Error(`I could not read the dates "${text}". Use something like 11/9-11/15.`);
     const start = parseMD(toks[0], now.getFullYear());
     const end = toks[1] ? parseMD(toks[1], start.getFullYear()) : start;
@@ -623,13 +623,18 @@
     return Array.from(document.querySelectorAll('.goog-menu .goog-menuitem'))
       .find((m) => m.offsetParent !== null && clean(m.textContent).toLowerCase().indexOf(text.toLowerCase()) === 0) || null;
   }
+  // Finds the week tab. The exact name first ("12.21.26-12.27.26"); otherwise any tab that starts with the same Monday
+  // ("12.21.26-12.26.26" for a short holiday week). Returns the tab's real name (the fast writer needs it).
   async function switchToTab(name) {
-    if (activeTabName().includes(name)) return;
-    const el = tabElements().find((t) => tabNameOf(t).includes(name));
-    if (!el) throw new Error(`There is no tab named ${name} in this spreadsheet.`);
+    const prefix = name.includes('-') ? name.split('-')[0] + '-' : null;
+    const matches = (n) => n.includes(name) || (prefix && n.startsWith(prefix));
+    if (matches(activeTabName())) return activeTabName();
+    const el = tabElements().find((t) => tabNameOf(t).includes(name)) || (prefix ? tabElements().find((t) => tabNameOf(t).startsWith(prefix)) : null);
+    if (!el) throw new Error(`There is no tab named ${name} (or starting with ${prefix || name}) in this spreadsheet.`);
     clickEl(el.querySelector('.docs-sheet-tab-name') || el);
     await sleep(1800);
-    if (!activeTabName().includes(name)) throw new Error(`Could not switch to tab ${name}. Click it yourself and run again.`);
+    if (!matches(activeTabName())) throw new Error(`Could not switch to tab ${name}. Click it yourself and run again.`);
+    return activeTabName();
   }
   function currentGid() { const m = location.hash.match(/gid=(\d+)/); return m ? m[1] : null; }
   async function goTo(addr) {
@@ -1671,9 +1676,8 @@
 
     const allChanges = [];
     for (const monday of weeks) {
-      const tabName = tabNameFor(monday);
+      const tabName = await switchToTab(tabNameFor(monday));
       log(`--- Week tab ${tabName} ---`);
-      await switchToTab(tabName);
       const gid = currentGid();
       if (!gid) throw new Error('Could not read the tab id (gid) from the address bar.');
       const cells = await readSheet(gid);
@@ -1918,7 +1922,7 @@
     const cal = GM_getValue('lcc_calendars', null);
     ui.log(cal && cal.list ? `Calendar list saved ${Math.round((Date.now() - cal.ts) / 3600000)} h ago (${cal.list.length} calendars). Open the AccuLynx calendar page to refresh it.` : 'No AccuLynx calendar list yet - open https://my.acculynx.com/calendar once, then come back.');
     ui.log(GM_getValue('lcc_writer', null) ? 'Fast writer: ON (all changes are written in one go).' : 'Fast writer: off - set it up with the "Fast writer" button to make runs much faster.');
-    ui.log('Script version 1.18.7.');
+    ui.log('Script version 1.18.8.');
     ui.log('Enter dates (or leave blank for the tab that is open) and press RUN.');
 
     let running = false;
