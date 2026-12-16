@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.10.13
+// @version      1.10.14
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -1608,6 +1608,16 @@
     await typeInto(f('Last Name'), L.last);
     await typeInto(f('Phone'), L.phone);
     await typeInto(f('Email'), L.email || CONFIG.DEFAULT_EMAIL);
+    // 1.10.14: every lead must have "Opt in Texting/SMS" ticked on the phone. AccuLynx ticks it by itself for a good mobile number; some numbers
+    // (landlines, bad numbers) never get it. Make sure it is ticked; if it will not tick, remember it so a note goes in the comments.
+    {
+      const optBox = () => { const b = document.querySelector('.phone-form-block__phone input[type=checkbox]'); return b && visible(b.closest('.ax-checkbox') || b) ? b : null; };
+      await waitFor(() => { const b = optBox(); return b && !b.disabled; }, 5000, 300);
+      let b = optBox();
+      if (b && !b.disabled && !b.checked) { const lab = document.querySelector('label[for="' + b.id + '"]'); (lab || b).click(); await sleep(800); b = optBox(); }
+      L.noOptIn = !(b && b.checked);
+      saveL(L);
+    }
     const ad = splitAddress(L.address);
     setValue(f('City'), ad.city || L.city || 'Indianapolis');
     selectByText(f('State'), 'IN');
@@ -2176,6 +2186,7 @@
             if (L.rawPost) await replyInThread(L.rawPost);
             await replyInThread(L.leadSource + '\nInitial Appt: ' + L.apptText);
           }
+          if (L.noOptIn) await replyInThread('NOTE: This phone number would not "Opt In" to texting/SMS in AccuLynx.');
           await replyInThread(CONFIG.SIGNATURE);
         } catch (e) { problem(L, 'Comments: ' + e.message + ' - post the notes / "Claude" by hand'); }
         if (L.assign === 'Mars 2') { L.notesPosted = true; saveL(L); return go(L, 'comments', '/communications'); }
@@ -2201,6 +2212,7 @@
       if (L.step === 'done') {
         if (L.plan.kind === 'sold') problem(L, 'Previous customer ' + (L.crossRef || '') + ': add the QuickMeasure / Hover / EagleView reports to the new job by hand' + (L.plan.sellingRep ? ' (last sold by ' + L.plan.sellingRep + ', already in the notes)' : ''));
         if (L.plan.kind === 'revive' && L.plan.overYear && !/^changed/.test(L.srcNote || '')) problem(L, 'Original job is over 1 year old - change its Lead Source to "' + L.leadSource + '"');
+        if (L.noOptIn) problem(L, 'Phone would not Opt In to texts (note posted in the comments)');
         const probs = L.problems || [];
         const what = L.plan.kind === 'revive' ? 'existing job updated' : 'entered';
         progress(L, `${what}. ${L.sheetNote || ''}${probs.length ? ' | TO DO: ' + probs.join(' · ') : ''}`, { done: !probs.length, bad: probs.length > 0, jobId: L.jobId, fin: true });
