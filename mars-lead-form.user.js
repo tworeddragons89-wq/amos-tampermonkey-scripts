@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.10.12
+// @version      1.10.13
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -47,7 +47,7 @@
   3. Fill in the rest and press COMPLETE. The form clears for the next lead and the work runs by itself:
        NEW LEAD   -> AccuLynx Create Lead (notes template, trades, appointment, assigned to Mars 1 /
                      Needs Confirmed / Mars 2), Save, house + overview pictures, house picture on Location
-                     Info, "Lead Source / Initial Appt" and "Claude" replies.
+                     Info, "Lead Source / Initial Appt" and "Claude" replies, and for Mars 2 a new "CONF (Day/Date/Time)" message.
        DUPLICATE  -> every AccuLynx record found has a link (opens in a background tab, the form stays open) and a
                      DUPLICATE box. Tick the box on the matching record (the likely one says "suggested"):
                      Lead / Prospect / Dead job -> that job is used: re-opened if dead, new initial appointment,
@@ -2145,6 +2145,20 @@
       if (L.step === 'comments') {
         if (!/\/communications/.test(location.pathname)) return go(L, 'comments', '/communications');
         if (L.commentsDone) return go(L, 'task', '');
+        // 1.10.13: Mars 2 leads get a SECOND, brand-new message thread "CONF (Day/Date/Time)" (confirmation note). It is posted on a fresh
+        // Communications page, after the notes thread is finished, so the New Message button is available and the CONF thread lands on top.
+        if (L.notesPosted) {
+          progress(L, 'posting the CONF note…');
+          await sleep(2500);
+          try {
+            const st = new Date(L.start);
+            const tm = st.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+            const conf = 'CONF (' + st.toLocaleDateString('en-US', { weekday: 'short' }) + ' ' + (st.getMonth() + 1) + '/' + st.getDate() + '/' + st.getFullYear() + ' ' + tm + ')';
+            await postNewJobMessage(conf);
+          } catch (e) { problem(L, 'CONF note: ' + e.message + ' - post "CONF (Day/Date/Time)" in a new message by hand'); }
+          L.commentsDone = true; saveL(L);
+          return go(L, 'task', '');
+        }
         progress(L, 'posting the notes…');
         await sleep(2500);
         const src = 'Lead Source: ' + L.leadSource;
@@ -2164,6 +2178,7 @@
           }
           await replyInThread(CONFIG.SIGNATURE);
         } catch (e) { problem(L, 'Comments: ' + e.message + ' - post the notes / "Claude" by hand'); }
+        if (L.assign === 'Mars 2') { L.notesPosted = true; saveL(L); return go(L, 'comments', '/communications'); }
         L.commentsDone = true; saveL(L);
         return go(L, 'task', '');
       }
