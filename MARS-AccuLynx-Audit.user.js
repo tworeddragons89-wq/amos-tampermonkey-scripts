@@ -1,0 +1,277 @@
+// ==UserScript==
+// @name         MARS AccuLynx Audit
+// @namespace    amos-exteriors
+// @version      0.1
+// @description  Audit button on the AccuLynx dashboard: counts Activity Feed events for Mars 1, Mars 2, Jeffrey LeClaire, Hannah Beaver and Steve Newkirk. Read-only.
+// @match        https://my.acculynx.com/dashboard*
+// @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/MARS-AccuLynx-Audit.user.js
+// @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/MARS-AccuLynx-Audit.user.js
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @run-at       document-idle
+// ==/UserScript==
+(function () {
+  'use strict';
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  // ---- PARSER START (pure DOM reading; no network) ----
+  function cyrb53(str, seed) {
+    seed = seed || 0;
+    let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
+    for (let i = 0, ch; i < str.length; i++) {
+      ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  }
+
+  // Turns the feed's "4 min" / "2 hr" into an approximate age. tol = how far off the guess could be.
+  // Anything a day old or older is marked skip (it is not today's activity and its time is too fuzzy).
+  function relAge(text) {
+    const s = clean(text).toLowerCase();
+    let m;
+    if (!s) return { ms: 0, p: 'unknown', tol: 0, skip: true };
+    if (/few seconds|just now|^now/.test(s)) return { ms: 15e3, p: '~1 min', tol: 150e3 };
+    if (/^(a|an) minute/.test(s)) return { ms: 60e3, p: '~1 min', tol: 150e3 };
+    if ((m = s.match(/^(\d+)\s*min/))) return { ms: m[1] * 60e3, p: '~1 min', tol: 150e3 };
+    if (/^(a|an) hour/.test(s)) return { ms: 3600e3, p: '~30 min', tol: 46 * 60e3 };
+    if ((m = s.match(/^(\d+)\s*h/))) return { ms: m[1] * 3600e3, p: '~1 hr', tol: 36 * 60e3 };
+    return { ms: 0, p: 'older than a day', tol: 0, skip: true };
+  }
+
+  // IMPORTANT: AccuLynx never refreshes the "4 min" / "a few seconds" labels on the page. A label that
+  // says "a few seconds" can still be sitting there an hour later. So an event's time must be worked out
+  // from when the label first appeared on screen, not from the current time.
+  const stamps = new WeakMap();
+  function anchorOf(el, label) {
+    if (!el) return Date.now();
+    const rec = stamps.get(el);
+    if (rec && rec.label === label) return rec.t;
+    const fresh = { label: label, t: Date.now() };
+    stamps.set(el, fresh);
+    return fresh.t;
+  }
+  function stampAll() {
+    document.querySelectorAll('#activity-feed .activity-time-stamp, #activity-feed .message-time').forEach((el) => {
+      anchorOf(el, clean(el.textContent));
+    });
+  }
+  // Estimated real time of the label on one element.
+  function labelTs(el) {
+    const label = textOf(el);
+    const age = relAge(label);
+    return age.skip ? 0 : anchorOf(el, label) - age.ms;
+  }
+
+  function sentToOf(node) {
+    const strong = Array.from(node.querySelectorAll('strong')).find((e) => /sent to/i.test(e.textContent));
+    if (!strong || !strong.parentElement) return '';
+    return clean(strong.parentElement.textContent.replace(/sent to:?/i, ''))
+      .replace(/\s+,/g, ',').replace(/^,\s*/, '').replace(/,\s*$/, '');
+  }
+
+  function splitJob(text) {
+    const t = clean(text);
+    const m = t.match(/^([A-Z]{1,4}-\d+):\s*(.*)$/);
+    return m ? { job: m[1], customer: m[2] } : { job: '', customer: t };
+  }
+
+  function textOf(el) { return el ? clean(el.textContent) : ''; }
+
+  // Keeps line breaks so long comments read the way they were written.
+  function richText(el) {
+    if (!el) return '';
+    const raw = typeof el.innerText === 'string' && el.innerText ? el.innerText : el.textContent;
+    return (raw || '').replace(/[ \t ]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n')
+      .replace(/\s*Read (More|Less)\s*$/i, '').trim();
+  }
+
+  // Reads one <li> from the feed and returns its events (the item itself, plus any replies inside it).
+  function parseItem(li, now) {
+    const events = [];
+    const rawType = textOf(li.querySelector('.activity-type'));
+    const creator = textOf(li.querySelector('.activity-creator'));
+    const jobInfo = splitJob(textOf(li.querySelector('.activity-job-info a')));
+    const tsEl = li.querySelector('.activity-time-stamp');
+    const tsLabel = textOf(tsEl);
+    const age = relAge(tsLabel);
+    const message = richText(li.querySelector('.activity-message'));
+    const sentTo = sentToOf(li.querySelector('.right') || li);
+    const base = { job: jobInfo.job, customer: jobInfo.customer, ts: anchorOf(tsEl, tsLabel) - age.ms, precision: age.p, tol: age.tol, skip: !!age.skip };
+    const add = (o) => events.push(Object.assign({}, base, o));
+
+    if (/^Comment by/i.test(rawType) || (!rawType && message)) {
+      const dead = message.match(/^Job marked as Dead by (.+?)\.\s*Reason:\s*(.*)$/is);
+      if (dead) add({ type: 'Job Marked Dead', person: clean(dead[1]) || creator, detail: 'Reason: ' + clean(dead[2]), sentTo: '' });
+      else add({ type: 'Comment', person: creator, detail: message, sentTo: sentTo });
+    } else if (/marked as Cancel/i.test(rawType)) {
+      add({ type: 'Job Marked Cancelled', person: creator, detail: '', sentTo: '' });
+    } else if (/^New Lead/i.test(rawType)) {
+      const src = textOf(li.querySelector('.activity-leadsource'));
+      const cat = textOf(li.querySelector('.activity-jobcategory'));
+      add({ type: 'New Lead', person: creator, detail: [src, cat].filter(Boolean).join(' | '), sentTo: '' });
+    } else if (/Approved/i.test(rawType)) {
+      add({ type: 'Job Approved', person: creator, detail: message, sentTo: '' });
+    } else if (/moved to|milestone|Lead moved/i.test(rawType)) {
+      add({ type: 'Milestone Change', person: creator, detail: [rawType.replace(/:$/, ''), message].filter(Boolean).join(' - '), sentTo: '' });
+    } else if (rawType) {
+      add({ type: 'Other: ' + rawType.replace(/:$/, ''), person: creator, detail: message, sentTo: sentTo });
+    }
+
+    // Replies nested in the thread
+    Array.from(li.querySelectorAll('.message-by')).forEach((byEl) => {
+      let node = byEl;
+      while (node && node !== li && (node.querySelectorAll('.message-by').length !== 1 || !node.querySelector('.message-time'))) {
+        node = node.parentElement;
+      }
+      if (!node || node === li) return;
+      const rEl = node.querySelector('.message-time');
+      const rLabel = textOf(rEl);
+      const rAge = relAge(rLabel);
+      events.push({
+        type: 'Reply', person: textOf(byEl), job: jobInfo.job, customer: jobInfo.customer,
+        detail: richText(node.querySelector('.message-body')), sentTo: sentToOf(node),
+        ts: anchorOf(rEl, rLabel) - rAge.ms, precision: rAge.p, tol: rAge.tol, skip: !!rAge.skip
+      });
+    });
+    return events;
+  }
+
+  // Reads the whole feed. Each event gets a "hash" of what it says/who/where (not when).
+  function collect() {
+    const now = Date.now();
+    const lis = Array.from(document.querySelectorAll('#activity-feed li.activity'));
+    let all = [];
+    lis.forEach((li) => { all = all.concat(parseItem(li, now)); });
+    all.forEach((e) => { e.hash = cyrb53([e.type, e.person, e.job, e.customer, e.detail, e.sentTo].join('|')); });
+    return all;
+  }
+
+  // The same event can show up in several feed rows (threads are re-listed when someone replies),
+  // and its "2 hr" label drifts as time passes. Two sightings are the same event when their estimated
+  // times overlap. 'known' = { hash: [[ts, tol], ...] }
+  function sameEvent(list, ts, tol) {
+    return (list || []).some((k) => Math.abs(k[0] - ts) <= k[1] + tol);
+  }
+  function pickNew(events, known) {
+    const fresh = [];
+    const pending = {};
+    events.forEach((e) => {
+      if (e.skip) return;
+      if (sameEvent(known[e.hash], e.ts, e.tol) || sameEvent(pending[e.hash], e.ts, e.tol)) return;
+      (pending[e.hash] = pending[e.hash] || []).push([e.ts, e.tol]);
+      e.key = e.hash + '-' + Math.round(e.ts);
+      fresh.push(e);
+    });
+    return fresh;
+  }
+  // ---- PARSER END ----
+
+  // ---- Who we audit ----
+  const PEOPLE = [
+    { name: 'Mars 1', re: /mars\s*1\b/i },
+    { name: 'Mars 2', re: /mars\s*2\b/i },
+    { name: 'Jeffrey LeClaire', re: /jeffrey|leclair/i },
+    { name: 'Hannah Beaver', re: /hannah/i },
+    { name: 'Steve Newkirk', re: /steve\s*newkirk|newkirk/i }
+  ];
+  const who = (p) => { const x = PEOPLE.find((q) => q.re.test(p || '')); return x ? x.name : null; };
+  const DEF = { commentMin: 3, leadMin: 10, otherMin: 5 };
+  const cfg = () => Object.assign({}, DEF, JSON.parse(GM_getValue('cfg', '{}')));
+  const KEY = 'events_v1';
+  const load = () => { try { return JSON.parse(GM_getValue(KEY, '{}')); } catch (e) { return {}; } };
+  const known = {}; // hash -> [[ts,tol]] built from storage
+
+  function clickNewItems() {
+    const el = Array.from(document.querySelectorAll('#activity-feed a, #activity-feed button, #activity-feed span, #activity-feed div'))
+      .find((e) => e.children.length === 0 && /^View \d+ new items?$/i.test(clean(e.textContent)));
+    if (el) { el.click(); return true; }
+    return false;
+  }
+  async function expandAll() {
+    let clicked = 0;
+    document.querySelectorAll('#activity-feed .collapse-text-toggle').forEach((a) => { if (/^Read More$/i.test(clean(a.textContent))) { a.click(); clicked++; } });
+    document.querySelectorAll('#activity-feed button').forEach((b) => {
+      const m = clean(b.textContent).match(/^Show More Replies \((\d+)\)/i);
+      if (m && Number(m[1]) > 0) { b.click(); clicked++; }
+    });
+    if (clicked) await sleep(1500);
+  }
+
+  let busy = false;
+  async function scan() {
+    if (busy) return; busy = true;
+    try {
+      stampAll();
+      if (clickNewItems()) await sleep(1500);
+      stampAll(); await expandAll(); stampAll();
+      const store = load();
+      Object.keys(known).forEach((k) => delete known[k]);
+      Object.values(store).forEach((e) => { (known[e.hash] = known[e.hash] || []).push([e.ts, e.tol]); });
+      const fresh = pickNew(collect(), known);
+      let added = 0;
+      fresh.forEach((e) => {
+        const p = who(e.person);
+        if (!p) return;
+        store[e.key] = { hash: e.hash, ts: Math.round(e.ts), tol: e.tol, p: p, type: e.type, job: e.job };
+        added++;
+      });
+      const cutoff = Date.now() - 40 * 864e5;
+      Object.keys(store).forEach((k) => { if (store[k].ts < cutoff) delete store[k]; });
+      if (added) GM_setValue(KEY, JSON.stringify(store));
+    } finally { busy = false; }
+  }
+
+  function report(range) {
+    const c = cfg(), store = load();
+    const start = new Date(); start.setHours(0, 0, 0, 0);
+    if (range === 'week') start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+    if (range === 'month') start.setDate(1);
+    const per = {};
+    PEOPLE.forEach((p) => per[p.name] = { comments: 0, leads: 0, other: 0 });
+    Object.values(store).filter((e) => e.ts >= start.getTime()).forEach((e) => {
+      const r = per[e.p]; if (!r) return;
+      if (e.type === 'Comment' || e.type === 'Reply') r.comments++;
+      else if (e.type === 'New Lead') r.leads++;
+      else r.other++;
+    });
+    return per;
+  }
+  const fmt = (x) => x >= 60 ? Math.floor(x / 60) + 'h ' + (x % 60) + 'm' : x + ' min';
+
+  let range = 'today';
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;right:14px;bottom:60px;z-index:99999;width:340px;background:#fff;color:#111;border:1px solid #888;border-radius:8px;font:13px Arial;padding:10px;display:none;box-shadow:0 2px 12px #0005';
+  const btn = document.createElement('button');
+  btn.textContent = 'Audit';
+  btn.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:99999;background:#b22;color:#fff;border:0;border-radius:16px;padding:6px 14px;font:bold 12px Arial;cursor:pointer';
+  btn.onclick = async () => { box.style.display = box.style.display === 'none' ? 'block' : 'none'; if (box.style.display === 'block') { await scan(); draw(); } };
+  function draw() {
+    const per = report(range), c = cfg();
+    let tc = 0, tl = 0, to = 0;
+    const rows = PEOPLE.map((p) => {
+      const r = per[p.name]; tc += r.comments; tl += r.leads; to += r.other;
+      const m = r.comments * c.commentMin + r.leads * c.leadMin + r.other * c.otherMin;
+      return `<tr><td>${p.name}</td><td align=right>${r.comments}</td><td align=right>${r.leads}</td><td align=right>${r.other}</td><td align=right>${fmt(m)}</td></tr>`;
+    }).join('');
+    const tm = tc * c.commentMin + tl * c.leadMin + to * c.otherMin;
+    box.innerHTML = '<div style="font-weight:bold;margin-bottom:6px">MARS AccuLynx Audit</div>' +
+      ['today', 'week', 'month'].map((k) => `<button data-k="${k}" style="margin-right:4px;${k === range ? 'font-weight:bold' : ''}">${k}</button>`).join('') +
+      '<table style="width:100%;margin-top:8px;font-size:12px"><tr style="border-bottom:1px solid #999"><th align=left></th><th>Comments</th><th>New leads</th><th>Other</th><th>Est. time</th></tr>' + rows +
+      `<tr style="border-top:1px solid #999"><td><b>Team</b></td><td align=right><b>${tc}</b></td><td align=right><b>${tl}</b></td><td align=right><b>${to}</b></td><td align=right><b>${fmt(tm)}</b></td></tr></table>` +
+      `<div style="margin-top:6px;color:#666;font-size:11px">Estimates: ${c.commentMin} min/comment, ${c.leadMin} min/new lead, ${c.otherMin} min/other. New leads count under whoever the lead is assigned to (Mars 1 / Mars 2 are shared logins). Counts only what this dashboard has seen while open.</div>` +
+      '<div style="margin-top:6px"><a href="#" id="mars-set">settings</a></div>';
+    box.querySelectorAll('button[data-k]').forEach((b) => b.onclick = () => { range = b.dataset.k; draw(); });
+    box.querySelector('#mars-set').onclick = (e) => {
+      e.preventDefault();
+      const v = prompt('Minutes per comment, per new lead, per other event (comma separated)', [c.commentMin, c.leadMin, c.otherMin].join(','));
+      if (v) { const [a, b, d] = v.split(',').map(Number); if (a > 0 && b > 0 && d > 0) { GM_setValue('cfg', JSON.stringify({ commentMin: a, leadMin: b, otherMin: d })); draw(); } }
+    };
+  }
+  document.body.appendChild(box); document.body.appendChild(btn);
+  new MutationObserver(() => stampAll()).observe(document.body, { childList: true, subtree: true });
+  setTimeout(scan, 4000); setInterval(scan, 60000);
+})();
