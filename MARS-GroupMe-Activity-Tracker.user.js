@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MARS GroupMe Activity Tracker
 // @namespace    amos-exteriors
-// @version      0.4
+// @version      0.5
 // @description  Counts MARS team replies and team response time in GroupMe rep threads. Read-only: never posts anything.
 // @match        https://web.groupme.com/*
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/MARS-GroupMe-Activity-Tracker.user.js
@@ -25,7 +25,8 @@
   const load = () => JSON.parse(GM_getValue('msgs', '{}'));
   const save = (m) => GM_setValue('msgs', JSON.stringify(m));
 
-  const teamName = (n) => TEAM.find(t => n.toLowerCase().includes(t.toLowerCase().replace(' thomas', '')) && (t !== 'Jeffrey' || /jeffrey/i.test(n))) || null;
+  const TEAM_RX = { 'Andrew Thomas': /^andrew thomas/i, 'Jeffrey': /jeffrey/i, 'Hannah Beaver': /^hannah beaver/i, 'Stephanie McNichols': /^stephanie mc/i, 'Steve Newkirk': /^steve newkirk/i };
+  const teamName = (n) => TEAM.find((t) => TEAM_RX[t].test(n)) || null;
 
   function chatTitle() {
     const h = document.querySelector('[data-show-members]');
@@ -53,6 +54,22 @@
       m[id] = { c: chat, s: sender, t: ts, team: teamName(sender), sent: 0 };
       changed = true;
     });
+    const rx = JSON.parse(GM_getValue('rx', '{}')); let rch = false;
+    document.querySelectorAll('[data-message]').forEach((el) => {
+      const id = el.getAttribute('data-message-id'); const mm = m[id]; if (!id || !mm) return;
+      el.parentElement.querySelectorAll('button[aria-label^="React with"]').forEach((b) => {
+        if (!/\d/.test(b.innerText)) return;
+        const emo = b.getAttribute('aria-label').replace('React with ', '').trim();
+        const tip = document.getElementById(b.getAttribute('aria-describedby') || '');
+        if (!tip) return;
+        tip.innerText.split(/,| and /).map((x) => x.trim()).forEach((nm) => {
+          const p = teamName(nm); if (!p) return;
+          const k = id + '-' + emo + '-' + p;
+          if (!rx[k]) { rx[k] = { p: p, e: emo, t: mm.t, c: mm.c, sent: 0 }; rch = true; }
+        });
+      });
+    });
+    if (rch) GM_setValue('rx', JSON.stringify(rx));
     if (changed) save(m);
   }
 
@@ -111,6 +128,14 @@
         if (!r.ok) throw new Error(r.error || 'rejected');
         const m2 = load(); todo.forEach((k) => { if (m2[k]) m2[k].sent = 1; }); save(m2);
       }
+      const rxs = JSON.parse(GM_getValue('rx', '{}'));
+      const rk = Object.keys(rxs).filter((k) => !rxs[k].sent).slice(0, 200);
+      if (rk.length) {
+        const r2 = await gm({ method: 'POST', url: ENDPOINT, headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          data: JSON.stringify({ token: TOKEN, events: rk.map((k) => ({ id: 'gmr-' + k, src: 'GM', ts: rxs[k].t, person: rxs[k].p, type: 'react', where: rxs[k].c + ' ' + rxs[k].e })) }) });
+        if (!r2.ok) throw new Error(r2.error || 'rejected');
+        const rx2 = JSON.parse(GM_getValue('rx', '{}')); rk.forEach((k) => { if (rx2[k]) rx2[k].sent = 1; }); GM_setValue('rx', JSON.stringify(rx2));
+      }
       syncMsg = '';
     } catch (e) { syncMsg = 'Sync problem: ' + e.message; } finally { syncing = false; }
   }
@@ -138,10 +163,10 @@
     let body;
     if (err) body = '<div style="color:#b22">' + err + '</div>';
     else {
-      const per = r.gmPer || {}; let total = 0;
-      const rows = TEAM.map((n) => { const v = per[n] || 0; total += v; return `<tr><td>${SHORT[n]}</td><td style="text-align:right">${v}</td></tr>`; }).join('');
-      body = '<table style="width:100%;margin-top:8px">' + rows +
-        `<tr style="border-top:1px solid #999"><td><b>Team total replies</b></td><td style="text-align:right"><b>${total}</b></td></tr></table>` +
+      const per = r.gmPer || {}; let total = 0, totalR = 0;
+      const rows = TEAM.map((n) => { const v = per[n] || 0; total += v; const rr = (r.gmReact || {})[n] || 0; totalR += rr; return `<tr><td>${SHORT[n]}</td><td style="text-align:right">${v}</td><td style="text-align:right">${rr}</td></tr>`; }).join('');
+      body = '<table style="width:100%;margin-top:8px"><tr style="border-bottom:1px solid #999"><th align=left></th><th>Replies</th><th>Hearts/likes</th></tr>' + rows +
+        `<tr style="border-top:1px solid #999"><td><b>Team total replies</b></td><td style="text-align:right"><b>${total}</b></td><td style="text-align:right"><b>${totalR}</b></td></tr></table>` +
         `<div style="margin-top:6px">Team response time (business hrs): avg <b>${fmt(r.resp.avg)}</b>, median ${fmt(r.resp.med)}, slowest ${fmt(r.resp.worst)} (${r.resp.n} answered)</div>` +
         `<div>Est. time on replies: <b>${fmt(total * c.replyMin)}</b> (${c.replyMin} min each)</div>`;
     }
