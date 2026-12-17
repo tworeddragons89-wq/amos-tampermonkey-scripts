@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MARS AccuLynx Audit
 // @namespace    amos-exteriors
-// @version      0.3
+// @version      0.4
 // @description  Audit button on the AccuLynx dashboard: counts Activity Feed events for Mars 1, Mars 2, Jeffrey LeClaire, Hannah Beaver and Steve Newkirk. Read-only.
 // @match        https://my.acculynx.com/dashboard*
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/MARS-AccuLynx-Audit.user.js
@@ -302,10 +302,11 @@
         `<tr style="border-top:1px solid #999"><td><b>Team</b></td><td align=right><b>${tc}</b></td><td align=right><b>${tl}</b></td><td align=right><b>${to}</b></td><td align=right><b>${fmt(tm)}</b></td></tr></table>`;
     }
     box.innerHTML = '<div style="font-weight:bold;margin-bottom:6px">MARS AccuLynx Audit (shared, whole team)</div>' +
-      ['today', 'week', 'month'].map((k) => `<button data-k="${k}" style="margin-right:4px;${k === range ? 'font-weight:bold' : ''}">${k}</button>`).join('') + body +
+      ['hour', 'today', 'week', 'month'].map((k) => `<button data-k="${k}" style="margin-right:4px;${k === range ? 'font-weight:bold' : ''}">${k === 'hour' ? 'last hour' : k}</button>`).join('') + '<button id="mars-refresh" style="margin-left:6px">Refresh now</button>' + body +
       (syncMsg ? `<div style="color:#b22;font-size:11px">${syncMsg}</div>` : '') +
       `<div style="margin-top:6px;color:#666;font-size:11px">Estimates: ${c.commentMin} min/comment, ${c.leadMin} min/new lead, ${c.otherMin} min/other. New leads count under whoever the lead is assigned to (Mars 1 / Mars 2 are shared logins). Counts what anyone's open Dashboard has seen.</div>` +
       '<div style="margin-top:6px"><a href="#" id="mars-set">settings</a></div>';
+    box.querySelector('#mars-refresh').onclick = () => { try { scan(); } catch (e) {} draw(); };
     box.querySelectorAll('button[data-k]').forEach((b) => b.onclick = () => { range = b.dataset.k; draw(); });
     box.querySelector('#mars-set').onclick = (e) => {
       e.preventDefault();
