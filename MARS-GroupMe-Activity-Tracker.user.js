@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MARS GroupMe Activity Tracker
 // @namespace    amos-exteriors
-// @version      0.3
+// @version      0.4
 // @description  Counts MARS team replies and team response time in GroupMe rep threads. Read-only: never posts anything.
 // @match        https://web.groupme.com/*
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/MARS-GroupMe-Activity-Tracker.user.js
@@ -146,10 +146,11 @@
         `<div>Est. time on replies: <b>${fmt(total * c.replyMin)}</b> (${c.replyMin} min each)</div>`;
     }
     box.innerHTML = '<div style="font-weight:bold;margin-bottom:6px">MARS GroupMe — rep threads (shared, whole team)</div>' +
-      ['today', 'week', 'month'].map((k) => `<button data-k="${k}" style="margin-right:4px;${k === range ? 'font-weight:bold' : ''}">${k}</button>`).join('') + body +
+      ['hour', 'today', 'week', 'month'].map((k) => `<button data-k="${k}" style="margin-right:4px;${k === range ? 'font-weight:bold' : ''}">${k === 'hour' ? 'last hour' : k}</button>`).join('') + '<button id="mars-refresh" style="margin-left:6px">Refresh now</button>' + body +
       (syncMsg ? `<div style="color:#b22;font-size:11px">${syncMsg}</div>` : '') +
       '<div style="margin-top:6px;color:#666;font-size:11px">Shared across everyone who has the script. A message counts once it has been seen in someone\'s open GroupMe tab.</div>' +
       '<div style="margin-top:6px"><a href="#" id="mars-set">settings</a></div>';
+    box.querySelector('#mars-refresh').onclick = () => { try { scan(); } catch (e) {} draw(); };
     box.querySelectorAll('button[data-k]').forEach((b) => b.onclick = () => { range = b.dataset.k; draw(); });
     box.querySelector('#mars-set').onclick = (e) => {
       e.preventDefault();
