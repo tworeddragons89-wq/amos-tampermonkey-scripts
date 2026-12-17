@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos - Enter Dispo
 // @namespace    amos-exteriors
-// @version      3.7
+// @version      3.8
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/enter-dispo.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/enter-dispo.user.js
 // @description  Adds an "Enter Dispo" button to a rep's GroupMe messages. Click it, pick the rep's appointment (today or tomorrow, from the AccuLynx calendar), then choose "Got it" or "current": the message is posted as a comment on that job and your reply is typed in the thread.
@@ -286,41 +286,11 @@
     let TAB_ID = sessionStorage.getItem('amosTabId');
     if (!TAB_ID) { TAB_ID = String(Math.random()).slice(2); sessionStorage.setItem('amosTabId', TAB_ID); }
 
-    // ---------- Per-thread ON/OFF toggle ----------
-    const KEY_THREADS = 'amosDispoThreads';
+    // ---------- Always on (v3.8): the old per-thread ON/OFF toggle is gone ----------
     const threadId = () => (location.pathname.match(/\/chats\/[^/]+\/([^/?#]+)/) || [])[1] || '';
-    const isOn = () => !!GM_getValue(KEY_THREADS, {})[threadId()];
-    function setOn(on) {
-      const all = GM_getValue(KEY_THREADS, {});
-      if (on) all[threadId()] = document.title.replace(/^GroupMe \|\s*/, '');
-      else delete all[threadId()];
-      GM_setValue(KEY_THREADS, all);
-    }
-    function drawToggle() {
-      let t = document.getElementById('amosDispoToggle');
-      if (!threadId()) { if (t) t.remove(); return; }
-      if (!t) {
-        t = document.createElement('button');
-        t.id = 'amosDispoToggle';
-        Object.assign(t.style, {
-          position: 'fixed', top: '14px', right: '16px', zIndex: 999999, padding: '4px 10px',
-          border: 'none', borderRadius: '12px', cursor: 'pointer', font: '600 12px Arial', color: '#fff'
-        });
-        t.addEventListener('click', () => { setOn(!isOn()); refresh(); });
-        document.body.appendChild(t);
-      }
-      const on = isOn();
-      t.textContent = on ? 'Dispos: ON' : 'Dispos: OFF';
-      t.style.background = on ? '#2b7' : '#6b7280';
-      // Sit immediately to the right of the Leads toggle, same size and top edge.
-      const leads = document.getElementById('amos-lead-toggle');
-      if (leads) {
-        const lr = leads.getBoundingClientRect();
-        if (lr.width) {
-          t.style.top = lr.top + 'px';
-          t.style.right = Math.max(4, window.innerWidth - lr.right - 6 - t.getBoundingClientRect().width) + 'px';
-        }
-      }
+    const isOn = () => !!threadId();                      // on in every thread; buttons still only appear on the thread owner's own messages
+    function drawToggle() {                                // remove the old "Dispos: ON/OFF" button if an earlier version left one on the page
+      const t = document.getElementById('amosDispoToggle'); if (t) t.remove();
     }
     function removeButtons() {
       document.querySelectorAll('.amosDispoBtn').forEach((b) => b.remove());
