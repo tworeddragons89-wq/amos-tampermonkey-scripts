@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amos Storm Report Button
 // @namespace    amos-exteriors
-// @version      1.5
+// @version      1.6
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/storm-report-button.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/storm-report-button.user.js
 // @description  One click on Overview > Insurance tab: storm report (biggest hail) from Predictive Sales AI into Documents > Other, plus the 5 closest insurance jobs within 1 mile posted as a message.
@@ -70,6 +70,17 @@
       }
       if (!radios) return finish({ error: 'No storm list appeared in Predictive Sales AI.' });
 
+      // v1.6: record EVERY storm event (same list as page 2 of the report)
+      const events = radios.map((r) => {
+        const label = (r.closest('label,li,div')?.innerText || '').replace(/\s+/g, ' ').trim();
+        return {
+          date: (label.match(/\d{1,2}\/\d{1,2}\/\d{4}/) || [''])[0],
+          hail: (label.match(/([\d.]+)\s*"/) || [])[1] || '',
+          wind: (label.match(/(\d+)\s*mph/i) || [])[1] || '',
+          tornado: (label.match(/Lvl\s*(\d+)/i) || [])[1] || '',
+        };
+      }).filter((e) => e.date);
+
       toast('Amos: picking the biggest hail storm…');
       // Biggest hail; ties go to the most recent (list is newest first)
       let best = -1, bestSize = 0, bestLabel = '';
@@ -92,7 +103,7 @@
       if (!link) return finish({ error: 'Predictive Sales AI did not finish the report.' });
 
       const date = (bestLabel.match(/\d{1,2}\/\d{1,2}\/\d{4}/) || [''])[0].replace(/\//g, '-');
-      finish({ link, size: bestSize, date });
+      finish({ link, size: bestSize, date, events });
     })();
 
     function finish(result) {
@@ -116,18 +127,25 @@
     const pending = GM_getValue('amosPost_' + jobId);
     if (pending && Date.now() - pending.time < 5 * 60 * 1000) {
       (async () => {
-        const ta = await waitFor(() => [...document.querySelectorAll('textarea')].find((e) => e.offsetParent), 30000);
-        if (!ta) return toast('Amos: could not find the message box.', true);
-        ta.focus();
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(ta, pending.text);
-        ta.dispatchEvent(new Event('input', { bubbles: true }));
-        ta.dispatchEvent(new Event('change', { bubbles: true }));
-        await sleep(800);
-        const post = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Post' && b.offsetParent && !b.disabled);
-        if (!post) return toast('Amos: message is filled in — click Post yourself.', true);
-        post.click();
+        // v1.6: posts several comments in order (damage history, then nearby jobs)
+        const texts = pending.texts || [pending.text];
         GM_deleteValue('amosPost_' + jobId);
-        toast('Amos: done! Storm report is in Other and the nearby jobs are posted.');
+        for (let i = 0; i < texts.length; i++) {
+          const ta = await waitFor(() => [...document.querySelectorAll('textarea')].find((e) => e.offsetParent), 30000);
+          if (!ta) return toast('Amos: could not find the message box.', true);
+          ta.focus();
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(ta, texts[i]);
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+          ta.dispatchEvent(new Event('change', { bubbles: true }));
+          await sleep(800);
+          const post = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Post' && b.offsetParent && !b.disabled);
+          if (!post) return toast('Amos: message is filled in — click Post yourself.', true);
+          post.click();
+          // wait for the box to clear before the next comment
+          await waitFor(() => !ta.isConnected || ta.value.trim() === '', 15000);
+          await sleep(2500);
+        }
+        toast('Amos: done! Storm report is in Other and the comments are posted.');
       })();
     }
     return;
@@ -156,8 +174,8 @@
           const blob = await downloadPdf(pending.link);
           await uploadToOther(blob, pending.fileName);
           GM_deleteValue('amosUpload_' + jobId);
-          GM_setValue('amosPost_' + jobId, { text: pending.text, time: Date.now() });
-          toast('Amos: posting the nearby jobs message…');
+          GM_setValue('amosPost_' + jobId, { texts: pending.texts || [pending.text], time: Date.now() });
+          toast('Amos: posting the comments…');
           location.href = `/jobs/${jobId}/comments`;
         } catch (err) {
           toast('Amos: ' + err.message, true);
@@ -300,6 +318,19 @@
     throw new Error('Upload did not show up in the Other folder — please check Documents.');
   }
 
+  // v1.6: every damaging storm from the report, grouped by type, newest first
+  function damageHistoryText(events) {
+    if (!events.length) return '';
+    const hail = events.filter((e) => e.hail).map((e) => `${e.date} - ${e.hail}" hail`);
+    const wind = events.filter((e) => e.wind).map((e) => `${e.date} - ${e.wind} mph wind`);
+    const torn = events.filter((e) => e.tornado).map((e) => `${e.date} - Tornado Lvl ${e.tornado}`);
+    const parts = [`Storm damage history at this address (${events.length} events):`];
+    if (hail.length) parts.push(`\nHail (${hail.length}):\n` + hail.join('\n'));
+    if (wind.length) parts.push(`\nWind (${wind.length}):\n` + wind.join('\n'));
+    if (torn.length) parts.push(`\nTornado (${torn.length}):\n` + torn.join('\n'));
+    return parts.join('\n');
+  }
+
   async function run(btn) {
     btn.disabled = true;
     btn.textContent = 'Working…';
@@ -330,10 +361,14 @@
 
       const street = lead.FullAddress.split(',')[0];
       const fileName = `Storm Report - ${street} - Hail ${result.date}.pdf`;
-      const text = jobs.length
-        ? 'Jobs with insurance damage within 1 mile:\n\n' + jobs.map((j, i) => `${i + 1}. ${j.label}\n${j.addr}`).join('\n')
-        : 'Jobs with insurance damage within 1 mile:\n\nNone found.';
-      GM_setValue('amosUpload_' + jobId, { link: result.link, fileName, text, time: Date.now() });
+      const nearbyText = jobs.length
+        ? 'Amos jobs with insurance within 1 mile:\n\n' + jobs.map((j, i) => `${i + 1}. ${j.label}\n${j.addr}`).join('\n')
+        : 'Amos jobs with insurance within 1 mile:\n\nNone found.';
+      const damageText = damageHistoryText(result.events || []);
+      // Newest comment shows on top, so post the damage list FIRST: it then
+      // sits underneath the "Amos jobs with insurance within 1 mile" comment.
+      const texts = damageText ? [damageText, nearbyText] : [nearbyText];
+      GM_setValue('amosUpload_' + jobId, { link: result.link, fileName, texts, time: Date.now() });
       toast('Amos: report ready — going to Documents to upload…');
       location.href = `/jobs/${jobId}/documents`;
     } catch (err) {
