@@ -1,13 +1,16 @@
 // ==UserScript==
 // @name         MARS AccuLynx Audit
 // @namespace    amos-exteriors
-// @version      0.1
+// @version      0.2
 // @description  Audit button on the AccuLynx dashboard: counts Activity Feed events for Mars 1, Mars 2, Jeffrey LeClaire, Hannah Beaver and Steve Newkirk. Read-only.
 // @match        https://my.acculynx.com/dashboard*
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/MARS-AccuLynx-Audit.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/MARS-AccuLynx-Audit.user.js
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_xmlhttpRequest
+// @connect      script.google.com
+// @connect      script.googleusercontent.com
 // @run-at       document-idle
 // ==/UserScript==
 (function () {
@@ -179,6 +182,8 @@
     { name: 'Steve Newkirk', re: /steve\s*newkirk|newkirk/i }
   ];
   const who = (p) => { const x = PEOPLE.find((q) => q.re.test(p || '')); return x ? x.name : null; };
+  const ENDPOINT = 'https://script.google.com/a/macros/amosexteriors.com/s/AKfycbyWqIBNGTTfEFeeDocj3slRgNv6AaeTMT08lf1eJ6c7eHgUKPUM6cc4aNqq4kINHL4X/exec';
+  const TOKEN = 'amos-mars-audit-7f3a91c2d5e84b06';
   const DEF = { commentMin: 3, leadMin: 10, otherMin: 5 };
   const cfg = () => Object.assign({}, DEF, JSON.parse(GM_getValue('cfg', '{}')));
   const KEY = 'events_v1';
@@ -216,13 +221,40 @@
       fresh.forEach((e) => {
         const p = who(e.person);
         if (!p) return;
-        store[e.key] = { hash: e.hash, ts: Math.round(e.ts), tol: e.tol, p: p, type: e.type, job: e.job };
+        store[e.key] = { hash: e.hash, ts: Math.round(e.ts), tol: e.tol, p: p, type: e.type, job: e.job, sent: 0 };
         added++;
       });
       const cutoff = Date.now() - 40 * 864e5;
       Object.keys(store).forEach((k) => { if (store[k].ts < cutoff) delete store[k]; });
       if (added) GM_setValue(KEY, JSON.stringify(store));
+      await sync();
     } finally { busy = false; }
+  }
+
+
+  const gm = (opts) => new Promise((res, rej) => GM_xmlhttpRequest(Object.assign({ timeout: 60000,
+    onload: (r) => { try { res(JSON.parse(r.responseText)); } catch (e) { rej(new Error('Bad reply from the shared sheet (check the Web App URL / sign-in)')); } },
+    onerror: () => rej(new Error('Network error')), ontimeout: () => rej(new Error('Timed out')) }, opts)));
+  let syncMsg = '';
+  async function sync() {
+    if (false) return;
+    try {
+      const st = load();
+      const todo = Object.keys(st).filter((k) => !st[k].sent).slice(0, 200);
+      if (todo.length) {
+        const r = await gm({ method: 'POST', url: ENDPOINT, headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          data: JSON.stringify({ token: TOKEN, events: todo.map((k) => ({ id: 'al-' + k, src: 'AL', ts: st[k].ts, person: st[k].p, type: st[k].type, where: st[k].job })) }) });
+        if (!r.ok) throw new Error(r.error || 'rejected');
+        const s2 = load(); todo.forEach((k) => { if (s2[k]) s2[k].sent = 1; }); GM_setValue(KEY, JSON.stringify(s2));
+      }
+      syncMsg = '';
+    } catch (e) { syncMsg = 'Sync problem: ' + e.message; }
+  }
+  async function fetchReport(range) {
+    if (false) throw new Error('Web App URL not set in the script yet');
+    const r = await gm({ method: 'GET', url: ENDPOINT + '?action=report&token=' + TOKEN + '&range=' + range });
+    if (!r.ok) throw new Error(r.error || 'rejected');
+    return r;
   }
 
   function report(range) {
@@ -249,26 +281,36 @@
   btn.textContent = 'Audit';
   btn.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:99999;background:#b22;color:#fff;border:0;border-radius:16px;padding:6px 14px;font:bold 12px Arial;cursor:pointer';
   btn.onclick = async () => { box.style.display = box.style.display === 'none' ? 'block' : 'none'; if (box.style.display === 'block') { await scan(); draw(); } };
-  function draw() {
-    const per = report(range), c = cfg();
-    let tc = 0, tl = 0, to = 0;
-    const rows = PEOPLE.map((p) => {
-      const r = per[p.name]; tc += r.comments; tl += r.leads; to += r.other;
-      const m = r.comments * c.commentMin + r.leads * c.leadMin + r.other * c.otherMin;
-      return `<tr><td>${p.name}</td><td align=right>${r.comments}</td><td align=right>${r.leads}</td><td align=right>${r.other}</td><td align=right>${fmt(m)}</td></tr>`;
-    }).join('');
-    const tm = tc * c.commentMin + tl * c.leadMin + to * c.otherMin;
-    box.innerHTML = '<div style="font-weight:bold;margin-bottom:6px">MARS AccuLynx Audit</div>' +
-      ['today', 'week', 'month'].map((k) => `<button data-k="${k}" style="margin-right:4px;${k === range ? 'font-weight:bold' : ''}">${k}</button>`).join('') +
-      '<table style="width:100%;margin-top:8px;font-size:12px"><tr style="border-bottom:1px solid #999"><th align=left></th><th>Comments</th><th>New leads</th><th>Other</th><th>Est. time</th></tr>' + rows +
-      `<tr style="border-top:1px solid #999"><td><b>Team</b></td><td align=right><b>${tc}</b></td><td align=right><b>${tl}</b></td><td align=right><b>${to}</b></td><td align=right><b>${fmt(tm)}</b></td></tr></table>` +
-      `<div style="margin-top:6px;color:#666;font-size:11px">Estimates: ${c.commentMin} min/comment, ${c.leadMin} min/new lead, ${c.otherMin} min/other. New leads count under whoever the lead is assigned to (Mars 1 / Mars 2 are shared logins). Counts only what this dashboard has seen while open.</div>` +
+  async function draw() {
+    const c = cfg();
+    box.innerHTML = 'Loading...';
+    await sync();
+    let r, err = '';
+    try { r = await fetchReport(range); } catch (e) { err = e.message; }
+    let body;
+    if (err) body = '<div style="color:#b22">' + err + '</div>';
+    else {
+      let tc = 0, tl = 0, to = 0;
+      const rows = PEOPLE.map((p) => {
+        const v = (r.al || {})[p.name] || { comments: 0, leads: 0, other: 0 };
+        tc += v.comments; tl += v.leads; to += v.other;
+        const m = v.comments * c.commentMin + v.leads * c.leadMin + v.other * c.otherMin;
+        return `<tr><td>${p.name}</td><td align=right>${v.comments}</td><td align=right>${v.leads}</td><td align=right>${v.other}</td><td align=right>${fmt(m)}</td></tr>`;
+      }).join('');
+      const tm = tc * c.commentMin + tl * c.leadMin + to * c.otherMin;
+      body = '<table style="width:100%;margin-top:8px;font-size:12px"><tr style="border-bottom:1px solid #999"><th align=left></th><th>Comments</th><th>New leads</th><th>Other</th><th>Est. time</th></tr>' + rows +
+        `<tr style="border-top:1px solid #999"><td><b>Team</b></td><td align=right><b>${tc}</b></td><td align=right><b>${tl}</b></td><td align=right><b>${to}</b></td><td align=right><b>${fmt(tm)}</b></td></tr></table>`;
+    }
+    box.innerHTML = '<div style="font-weight:bold;margin-bottom:6px">MARS AccuLynx Audit (shared, whole team)</div>' +
+      ['today', 'week', 'month'].map((k) => `<button data-k="${k}" style="margin-right:4px;${k === range ? 'font-weight:bold' : ''}">${k}</button>`).join('') + body +
+      (syncMsg ? `<div style="color:#b22;font-size:11px">${syncMsg}</div>` : '') +
+      `<div style="margin-top:6px;color:#666;font-size:11px">Estimates: ${c.commentMin} min/comment, ${c.leadMin} min/new lead, ${c.otherMin} min/other. New leads count under whoever the lead is assigned to (Mars 1 / Mars 2 are shared logins). Counts what anyone's open Dashboard has seen.</div>` +
       '<div style="margin-top:6px"><a href="#" id="mars-set">settings</a></div>';
     box.querySelectorAll('button[data-k]').forEach((b) => b.onclick = () => { range = b.dataset.k; draw(); });
     box.querySelector('#mars-set').onclick = (e) => {
       e.preventDefault();
       const v = prompt('Minutes per comment, per new lead, per other event (comma separated)', [c.commentMin, c.leadMin, c.otherMin].join(','));
-      if (v) { const [a, b, d] = v.split(',').map(Number); if (a > 0 && b > 0 && d > 0) { GM_setValue('cfg', JSON.stringify({ commentMin: a, leadMin: b, otherMin: d })); draw(); } }
+      if (v) { const [x, y, z] = v.split(',').map(Number); if (x > 0 && y > 0 && z > 0) { GM_setValue('cfg', JSON.stringify({ commentMin: x, leadMin: y, otherMin: z })); draw(); } }
     };
   }
   document.body.appendChild(box); document.body.appendChild(btn);
