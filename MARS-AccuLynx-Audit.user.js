@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MARS AccuLynx Audit
 // @namespace    amos-exteriors
-// @version      0.4
+// @version      0.5
 // @description  Audit button on the AccuLynx dashboard: counts Activity Feed events for Mars 1, Mars 2, Jeffrey LeClaire, Hannah Beaver and Steve Newkirk. Read-only.
 // @match        https://my.acculynx.com/dashboard*
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/MARS-AccuLynx-Audit.user.js
@@ -219,7 +219,7 @@
       const fresh = pickNew(collect(), known);
       let added = 0;
       fresh.forEach((e) => {
-        const p = who(e.person);
+        const p = e.type === 'New Lead' ? 'All leads' : who(e.person);
         if (!p) return;
         store[e.key] = { hash: e.hash, ts: Math.round(e.ts), tol: e.tol, p: p, type: e.type, job: e.job, sent: 0 };
         added++;
@@ -299,7 +299,7 @@
       }).join('');
       const tm = tc * c.commentMin + tl * c.leadMin + to * c.otherMin;
       body = '<table style="width:100%;margin-top:8px;font-size:12px"><tr style="border-bottom:1px solid #999"><th align=left></th><th>Comments</th><th>New leads</th><th>Other</th><th>Est. time</th></tr>' + rows +
-        `<tr style="border-top:1px solid #999"><td><b>Team</b></td><td align=right><b>${tc}</b></td><td align=right><b>${tl}</b></td><td align=right><b>${to}</b></td><td align=right><b>${fmt(tm)}</b></td></tr></table>`;
+        `<tr style="border-top:1px solid #999"><td><b>Team</b></td><td align=right><b>${tc}</b></td><td align=right><b>${tl}</b></td><td align=right><b>${to}</b></td><td align=right><b>${fmt(tm)}</b></td></tr><tr><td colspan=5 style="padding-top:4px">All new leads, whole company: <b>${((r.al || {})['All leads'] || {}).leads || 0}</b> <span style="color:#666">(the feed does not say who entered a lead)</span></td></tr></table>`;
     }
     box.innerHTML = '<div style="font-weight:bold;margin-bottom:6px">MARS AccuLynx Audit (shared, whole team)</div>' +
       ['hour', 'today', 'week', 'month'].map((k) => `<button data-k="${k}" style="margin-right:4px;${k === range ? 'font-weight:bold' : ''}">${k === 'hour' ? 'last hour' : k}</button>`).join('') + '<button id="mars-refresh" style="margin-left:6px">Refresh now</button>' + body +
