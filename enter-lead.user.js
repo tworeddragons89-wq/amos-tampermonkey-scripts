@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Enter Lead (GroupMe → AccuLynx)
 // @namespace    amos-exteriors
-// @version      6.2.4
+// @version      6.2.5
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/enter-lead.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/enter-lead.user.js
 // @description  Adds an "Enter Lead" button under every lead message in GroupMe. Click it to enter THAT lead into AccuLynx (Needs Confirmed, notes, photo, comments) – v6: with the Mars Lead Form script installed it opens that form pre-filled for review instead and reply "entering" to the lead message, and comment "entered" when finished.
@@ -731,41 +731,11 @@
 
   // an "Enter Lead" button under EVERY lead message in whatever chat is open
   /* ---------- per-thread "Leads" switch ---------- */
-  const leadsOn = id => (GM_getValue('amos_lead_threads', []) || []).includes(id);
-  function paintLeadToggle() {
-    const id = currentChatId();
-    let t = document.getElementById('amos-lead-toggle');
-    if (!id) { if (t) t.remove(); return; }
-    if (!t) {
-      t = document.createElement('button'); t.id = 'amos-lead-toggle';
-      t.style.cssText = 'position:fixed;top:14px;right:110px;z-index:2147483647;padding:4px 10px;border:0;border-radius:12px;font:600 12px Arial;color:#fff;cursor:pointer';
-      t.onclick = () => {
-        const cur = currentChatId(), list = GM_getValue('amos_lead_threads', []) || [];
-        GM_setValue('amos_lead_threads', leadsOn(cur) ? list.filter(x => x !== cur) : [...list, cur]);
-        document.querySelectorAll('.amos-enter-btn').forEach(x => x.remove());   // redraw buttons
-        t.dataset.chat = '';
-        paintLeadToggle(); addButtons();
-      };
-      document.body.appendChild(t);
-    }
-    // sit right next to the CONF badge (another script's button by the chat name) and match its size
-    const conf = [...document.body.children].find(e => e.tagName === 'BUTTON' && e !== t && /^\s*conf\s*$/i.test(e.textContent || '') && e.offsetParent !== null);
-    if (conf) {
-      const r = conf.getBoundingClientRect(), cs = getComputedStyle(conf);
-      t.style.top = r.top + 'px'; t.style.left = (r.right + 6) + 'px'; t.style.right = 'auto';
-      t.style.padding = cs.padding; t.style.font = cs.fontWeight + ' ' + cs.fontSize + ' ' + cs.fontFamily;
-      t.style.letterSpacing = cs.letterSpacing; t.style.borderRadius = cs.borderRadius; t.style.height = r.height + 'px'; t.style.lineHeight = 'normal';
-      t.style.boxSizing = 'border-box';
-    } else { t.style.top = '14px'; t.style.right = '110px'; t.style.left = 'auto'; t.style.height = ''; }
-    if (t.dataset.chat === id + leadsOn(id)) return;
-    t.dataset.chat = id + leadsOn(id);
-    t.textContent = leadsOn(id) ? 'Leads: ON' : 'Leads: OFF';
-    t.style.background = leadsOn(id) ? '#16a34a' : '#6b7280';
-    t.title = 'Turn on to show "Enter Lead" buttons in this thread';
-  }
+  // 6.2.5: the per-thread "Leads: ON/OFF" switch is gone - "Enter Lead" buttons are always on in every thread while the script is installed
+  const leadsOn = () => true;
+  function paintLeadToggle() { const t = document.getElementById('amos-lead-toggle'); if (t) t.remove(); }
 
   function addButtons() {
-    if (!leadsOn(currentChatId())) return;                     // only in threads you switched ON
     for (const node of gmMessages()) {
       if (node.hasAttribute('data-yourmessage') || node.querySelector('.amos-enter-btn')) continue;
       const text = gmText(node);
