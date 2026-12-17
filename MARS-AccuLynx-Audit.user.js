@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MARS AccuLynx Audit
 // @namespace    amos-exteriors
-// @version      0.5
+// @version      0.6
 // @description  Audit button on the AccuLynx dashboard: counts Activity Feed events for Mars 1, Mars 2, Jeffrey LeClaire, Hannah Beaver and Steve Newkirk. Read-only.
 // @match        https://my.acculynx.com/dashboard*
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/MARS-AccuLynx-Audit.user.js
@@ -139,6 +139,14 @@
         detail: richText(node.querySelector('.message-body')), sentTo: sentToOf(node),
         ts: anchorOf(rEl, rLabel) - rAge.ms, precision: rAge.p, tol: rAge.tol, skip: !!rAge.skip
       });
+    });
+    // Texts and emails sent from AccuLynx show up in the feed as comments with "To: (phone)" or "To: address".
+    // Count them as their own kind of activity (shown under "Other"), not as a comment.
+    events.forEach((e) => {
+      if (e.type !== 'Comment' && e.type !== 'Reply') return;
+      const d = e.detail || '';
+      if (/\d{1,2}\/\d{1,2}\/\d{2,4}\s+\d{1,2}:\d{2}\s*[AP]M\s*To:\s*\(?\d{3}/i.test(d) || /^\s*To:\s*\(?\d{3}\)?[\s-]?\d{3}/i.test(d)) e.type = 'Text sent';
+      else if (/\d{1,2}:\d{2}\s*[AP]M\s*To:\s*\S+@\S+/i.test(d)) e.type = 'Email sent';
     });
     return events;
   }
