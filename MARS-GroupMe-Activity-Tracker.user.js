@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MARS GroupMe Activity Tracker
 // @namespace    amos-exteriors
-// @version      0.2
+// @version      0.3
 // @description  Counts MARS team replies and team response time in GroupMe rep threads. Read-only: never posts anything.
 // @match        https://web.groupme.com/*
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/MARS-GroupMe-Activity-Tracker.user.js
@@ -158,5 +158,5 @@
     };
   }
   document.body.appendChild(box); document.body.appendChild(btn);
-  setInterval(scan, 5000); setInterval(sync, 30000); scan(); setTimeout(sync, 6000);
+  setInterval(scan, 5000); setInterval(sync, 30000); setInterval(() => { if (box.style.display !== "none") draw(); }, 20000); scan(); setTimeout(sync, 6000);
 })();
