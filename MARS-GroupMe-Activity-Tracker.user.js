@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         MARS GroupMe Activity Tracker
 // @namespace    amos-exteriors
-// @version      0.6
-// @description  Counts MARS team replies and team response time in GroupMe rep threads. Read-only: never posts anything.
+// @version      1.0
+// @description  Counts MARS team replies, hearts/likes and response time across ALL GroupMe rep threads (reads your GroupMe account directly, in the background). Read-only: never posts anything.
 // @match        https://web.groupme.com/*
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/MARS-GroupMe-Activity-Tracker.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/MARS-GroupMe-Activity-Tracker.user.js
@@ -10,6 +10,7 @@
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
 // @connect      script.google.com
+// @connect      api.groupme.com
 // @connect      script.googleusercontent.com
 // @run-at       document-idle
 // ==/UserScript==
@@ -17,134 +18,138 @@
   'use strict';
   const TEAM = ['Andrew Thomas', 'Jeffrey', 'Hannah Beaver', 'Stephanie McNichols', 'Steve Newkirk'];
   const SHORT = { 'Andrew Thomas': 'Andrew', 'Jeffrey': 'Jeffrey LeClaire', 'Hannah Beaver': 'Hannah', 'Stephanie McNichols': 'Stephanie', 'Steve Newkirk': 'Steve' };
+  // GroupMe user ids of the team (names differ thread to thread, ids do not)
+  const UID = { '83224511': 'Andrew Thomas', '82062983': 'Jeffrey', '72156166': 'Jeffrey', '105365242': 'Hannah Beaver', '104690650': 'Stephanie McNichols', '130233220': 'Steve Newkirk', '30713359': 'Steve Newkirk' };
   const ENDPOINT = 'https://script.google.com/a/macros/amosexteriors.com/s/AKfycbyWqIBNGTTfEFeeDocj3slRgNv6AaeTMT08lf1eJ6c7eHgUKPUM6cc4aNqq4kINHL4X/exec';
   const TOKEN = 'amos-mars-audit-7f3a91c2d5e84b06';
-  const SKIP_CHATS = /^MARS Team/i;
-  const DEF = { replyMin: 2, bhStart: 8, bhEnd: 17, days: [1, 2, 3, 4, 5, 6] };
+  const SKIP_CHATS = /^MARS Team|Brag Board/i;
+  const API = 'https://api.groupme.com/v3';
+  const DEF = { replyMin: 2 };
   const cfg = () => Object.assign({}, DEF, JSON.parse(GM_getValue('cfg', '{}')));
-  const load = () => JSON.parse(GM_getValue('msgs', '{}'));
-  const save = (m) => GM_setValue('msgs', JSON.stringify(m));
+  const KEY = 'gx2';
+  const state = () => { try { return Object.assign({ last: {}, bf: {}, seen: {}, q: [], rr: 0 }, JSON.parse(GM_getValue(KEY, '{}'))); } catch (e) { return { last: {}, bf: {}, seen: {}, q: [], rr: 0 }; } };
+  const saveState = (S) => GM_setValue(KEY, JSON.stringify(S));
+  const teamOf = (uid, name) => UID[String(uid)] || ((/jeffrey|leclair/i.test(name || '') && !/tony/i.test(name || '')) ? 'Jeffrey' : null);
 
-  const TEAM_RX = { 'Andrew Thomas': /^andrew/i, 'Jeffrey': /jeffrey/i, 'Hannah Beaver': /^hannah beaver/i, 'Stephanie McNichols': /^stephanie mc/i, 'Steve Newkirk': /^steve newkirk/i };
-  const teamName = (n) => TEAM.find((t) => TEAM_RX[t].test(n)) || null;
+  // How far back we read history: the start of this month, but at least 8 days.
+  function sinceTs() {
+    const now = new Date(); const ms = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+    return Math.min(ms, Date.now() - 8 * 864e5) / 1000;
+  }
+  const bigger = (a, b) => { try { return BigInt(a) > BigInt(b); } catch (e) { return String(a) > String(b); } };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  function chatTitle() {
-    const h = document.querySelector('[data-show-members]');
-    return h ? h.innerText.split('\n')[0].trim() : '';
+  let status = '';
+  async function api(path) {
+    const tok = localStorage.getItem('access_token');
+    if (!tok) throw new Error('GroupMe sign-in not found - reload GroupMe');
+    const r = await fetch(API + path, { headers: { 'X-Access-Token': tok } });
+    if (r.status === 304) return { messages: [] };
+    if (!r.ok) throw new Error('GroupMe said ' + r.status);
+    return (await r.json()).response;
+  }
+  async function listGroups() {
+    let all = [];
+    for (let p = 1; p < 8; p++) {
+      const j = await api('/groups?per_page=100&omit=memberships&page=' + p);
+      all = all.concat(j || []);
+      if (!j || j.length < 100) break;
+    }
+    return all.filter((g) => !SKIP_CHATS.test(g.name || '')).map((g) => ({ id: g.id, name: g.name, lm: g.messages && g.messages.last_message_id, lmt: (g.messages && g.messages.last_message_created_at) || 0 }));
   }
 
-  function scan() {
-    const chat = chatTitle();
-    if (!chat || SKIP_CHATS.test(chat)) return;
-    const m = load();
-    let changed = false;
-    document.querySelectorAll('[data-message]').forEach(el => {
-      const id = el.getAttribute('data-message-id');
-      if (!id || m[id]) return;
-      const row = el.parentElement;
-      const t = row.querySelector('[data-message-time]');
-      const d = row.querySelector('[data-message-date]');
-      if (!t || !d) return;
-      const lines = row.innerText.split('\n').map(s => s.trim()).filter(Boolean);
-      const head = lines.find((l) => /\d{1,2}:\d{2}\s?[AP]M$/i.test(l)) || lines[0] || '';
-      const sender = head.replace(/\d{1,2}:\d{2}\s?[AP]M.*$/i, '').trim();
-      const ts = Date.parse(d.textContent.trim() + ' ' + t.textContent.trim());
-      if (!sender || isNaN(ts)) return;
-      if (ts < Date.now() - 8 * 864e5) return;
-      m[id] = { c: chat, s: sender, t: ts, team: teamName(sender), sent: 0 };
-      changed = true;
-    });
-    const rx = JSON.parse(GM_getValue('rx', '{}')); let rch = false;
-    document.querySelectorAll('[data-message]').forEach((el) => {
-      const id = el.getAttribute('data-message-id'); const mm = m[id]; if (!id || !mm) return;
-      el.parentElement.querySelectorAll('button[aria-label^="React with"]').forEach((b) => {
-        if (!/\d/.test(b.innerText)) return;
-        const emo = b.getAttribute('aria-label').replace('React with ', '').trim();
-        const tip = document.getElementById(b.getAttribute('aria-describedby') || '');
-        if (!tip) return;
-        tip.innerText.split(/,| and /).map((x) => x.trim()).forEach((nm) => {
-          const p = teamName(nm); if (!p) return;
-          const k = id + '-' + emo + '-' + p;
-          if (!rx[k]) { rx[k] = { p: p, e: emo, t: mm.t, c: mm.c, sent: 0 }; rch = true; }
-        });
-      });
-    });
-    if (rch) GM_setValue('rx', JSON.stringify(rx));
-    if (changed) save(m);
+  function take(S, g, m) {
+    if (!m || m.system || m.sender_type !== 'user') return;
+    const ts = m.created_at * 1000;
+    const person = teamOf(m.user_id, m.name);
+    const idm = 'gx-' + m.id;
+    if (!S.seen[idm]) { S.seen[idm] = ts; S.q.push({ id: idm, src: 'GM', ts: ts, person: person || '', type: 'msg', where: g.name }); }
+    let rs = (m.reactions || []).map((r) => ({ code: r.code || '\u{1F44D}', ids: r.user_ids || [] }));
+    if (!rs.length && (m.favorited_by || []).length) rs = [{ code: '\u{1F44D}', ids: m.favorited_by }];
+    rs.forEach((r) => r.ids.forEach((u) => {
+      const p = teamOf(u, ''); if (!p) return;
+      const idr = 'gxr-' + m.id + '-' + r.code + '-' + p;
+      if (!S.seen[idr]) { S.seen[idr] = ts; S.q.push({ id: idr, src: 'GM', ts: ts, person: p, type: 'react', where: g.name + ' ' + r.code }); }
+    }));
   }
 
-  function inBH(ts, c) {
-    const d = new Date(ts);
-    return c.days.includes(d.getDay()) && d.getHours() >= c.bhStart && d.getHours() < c.bhEnd;
+  let running = false, progress = '';
+  async function cycle() {
+    if (running) return; running = true;
+    try {
+      const S = state(); const since = sinceTs();
+      const groups = await listGroups();
+      groups.sort((a, b) => b.lmt - a.lmt);
+      let budget = 24, doneN = 0;
+      const touched = {};
+      for (const g of groups) {
+        const bf = S.bf[g.id] || (S.bf[g.id] = { before: null, done: false });
+        if (!bf.done && g.lmt && g.lmt < since) { bf.done = true; S.last[g.id] = g.lm; }
+        if (!bf.done) {
+          if (budget <= 0) continue;
+          budget--; touched[g.id] = 1;
+          const j = await api('/groups/' + g.id + '/messages?limit=100' + (bf.before ? '&before_id=' + bf.before : ''));
+          const ms = (j.messages || []);
+          ms.forEach((m) => { if (m.created_at >= since) take(S, g, m); if (!S.last[g.id] || bigger(m.id, S.last[g.id])) S.last[g.id] = m.id; });
+          if (ms.length < 100 || ms[ms.length - 1].created_at < since) bf.done = true; else bf.before = ms[ms.length - 1].id;
+          await sleep(250);
+        } else if (g.lm && g.lm !== S.last[g.id]) {
+          if (budget <= 0) continue;
+          let guard = 0;
+          while (g.lm !== S.last[g.id] && guard++ < 5 && budget > 0) {
+            budget--; touched[g.id] = 1;
+            const j = await api('/groups/' + g.id + '/messages?limit=100&after_id=' + (S.last[g.id] || ''));
+            const ms = (j.messages || []).slice().sort((a, b) => a.created_at - b.created_at);
+            if (!ms.length) { S.last[g.id] = g.lm; break; }
+            ms.forEach((m) => { take(S, g, m); if (bigger(m.id, S.last[g.id] || '0')) S.last[g.id] = m.id; });
+            if (ms.length < 100) { S.last[g.id] = bigger(g.lm, S.last[g.id]) ? g.lm : S.last[g.id]; break; }
+            await sleep(250);
+          }
+        }
+        if (bf.done) doneN++;
+      }
+      // Re-read recent threads a few at a time to catch hearts/likes added after the message was posted.
+      const recent = groups.filter((g) => g.lmt > Date.now() / 1000 - 3 * 864e5 && !touched[g.id] && S.bf[g.id] && S.bf[g.id].done);
+      for (let i = 0; i < 4 && recent.length && budget > 0; i++) {
+        const g = recent[(S.rr + i) % recent.length]; budget--;
+        const j = await api('/groups/' + g.id + '/messages?limit=100');
+        (j.messages || []).forEach((m) => { if (m.created_at >= since) take(S, g, m); });
+        await sleep(250);
+      }
+      S.rr = (S.rr + 4) % Math.max(1, recent.length);
+      const cutoff = Date.now() - 40 * 864e5;
+      Object.keys(S.seen).forEach((k) => { if (S.seen[k] < cutoff) delete S.seen[k]; });
+      saveState(S);
+      progress = doneN >= groups.length ? 'Reading all ' + groups.length + ' threads.' : 'Catching up on history: ' + doneN + ' of ' + groups.length + ' threads done.';
+      status = '';
+      await flush();
+    } catch (e) { status = 'Problem: ' + e.message; } finally { running = false; }
   }
-  // business-hours minutes between a and b
-  function bhMinutes(a, b, c) {
-    let mins = 0;
-    for (let t = a; t < b; t += 60000) if (inBH(t, c)) mins++;
-    return mins;
-  }
-
-  function report(range) {
-    const c = cfg(), m = load(), now = new Date();
-    const start = new Date(now); start.setHours(0, 0, 0, 0);
-    if (range === 'week') start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
-    if (range === 'month') start.setDate(1);
-    const rows = Object.values(m).filter(x => x.t >= start.getTime()).sort((a, b) => a.t - b.t);
-    const per = {}; TEAM.forEach(n => per[n] = 0);
-    rows.forEach(x => { if (x.team) per[x.team]++; });
-    const total = Object.values(per).reduce((a, b) => a + b, 0);
-    // response time per chat
-    const byChat = {}; rows.forEach(x => (byChat[x.c] = byChat[x.c] || []).push(x));
-    const times = [];
-    Object.values(byChat).forEach(list => {
-      let pending = null;
-      list.forEach(x => {
-        if (x.team) { if (pending) { times.push(bhMinutes(pending.t, x.t, c)); pending = null; } }
-        else if (!pending) pending = x;
-      });
-    });
-    const avg = times.length ? times.reduce((a, b) => a + b, 0) / times.length : null;
-    const med = times.length ? times.slice().sort((a, b) => a - b)[Math.floor(times.length / 2)] : null;
-    const worst = times.length ? Math.max(...times) : null;
-    return { per, total, avg, med, worst, n: times.length, est: total * c.replyMin, chats: Object.keys(byChat).length };
-  }
-
-  const fmt = (x) => x == null ? 'n/a' : (x >= 60 ? Math.floor(x / 60) + 'h ' + Math.round(x % 60) + 'm' : Math.round(x) + ' min');
-
 
   // ---- Shared sheet sync ----
   const gm = (opts) => new Promise((res, rej) => GM_xmlhttpRequest(Object.assign({ timeout: 60000,
     onload: (r) => { try { res(JSON.parse(r.responseText)); } catch (e) { rej(new Error('Bad reply from the shared sheet (check the Web App URL / sign-in)')); } },
     onerror: () => rej(new Error('Network error')), ontimeout: () => rej(new Error('Timed out')) }, opts)));
-  let syncing = false, syncMsg = '';
-  async function sync() {
-    if (syncing || false) return; syncing = true;
+  let syncMsg = '', flushing = false;
+  async function flush() {
+    if (flushing) return; flushing = true;
     try {
-      const m = load();
-      const todo = Object.keys(m).filter((k) => !m[k].sent).slice(0, 200);
-      if (todo.length) {
-        const r = await gm({ method: 'POST', url: ENDPOINT, headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          data: JSON.stringify({ token: TOKEN, events: todo.map((k) => ({ id: 'gm-' + k, src: 'GM', ts: m[k].t, person: m[k].team || '', type: 'msg', where: m[k].c })) }) });
+      for (let i = 0; i < 6; i++) {
+        const S = state(); if (!S.q.length) break;
+        const chunk = S.q.slice(0, 200);
+        const r = await gm({ method: 'POST', url: ENDPOINT, headers: { 'Content-Type': 'text/plain;charset=utf-8' }, data: JSON.stringify({ token: TOKEN, events: chunk }) });
         if (!r.ok) throw new Error(r.error || 'rejected');
-        const m2 = load(); todo.forEach((k) => { if (m2[k]) m2[k].sent = 1; }); save(m2);
-      }
-      const rxs = JSON.parse(GM_getValue('rx', '{}'));
-      const rk = Object.keys(rxs).filter((k) => !rxs[k].sent).slice(0, 200);
-      if (rk.length) {
-        const r2 = await gm({ method: 'POST', url: ENDPOINT, headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          data: JSON.stringify({ token: TOKEN, events: rk.map((k) => ({ id: 'gmr-' + k, src: 'GM', ts: rxs[k].t, person: rxs[k].p, type: 'react', where: rxs[k].c + ' ' + rxs[k].e })) }) });
-        if (!r2.ok) throw new Error(r2.error || 'rejected');
-        const rx2 = JSON.parse(GM_getValue('rx', '{}')); rk.forEach((k) => { if (rx2[k]) rx2[k].sent = 1; }); GM_setValue('rx', JSON.stringify(rx2));
+        const S2 = state(); S2.q = S2.q.slice(chunk.length); saveState(S2);
       }
       syncMsg = '';
-    } catch (e) { syncMsg = 'Sync problem: ' + e.message; } finally { syncing = false; }
+    } catch (e) { syncMsg = 'Sync problem: ' + e.message; } finally { flushing = false; }
   }
   async function fetchReport(range) {
-    if (false) throw new Error('Web App URL not set in the script yet');
     const r = await gm({ method: 'GET', url: ENDPOINT + '?action=report&token=' + TOKEN + '&range=' + range });
     if (!r.ok) throw new Error(r.error || 'rejected');
     return r;
   }
+  const fmt = (x) => x == null ? 'n/a' : (x >= 60 ? Math.floor(x / 60) + 'h ' + Math.round(x % 60) + 'm' : Math.round(x) + ' min');
 
   // ---- UI ----
   let range = 'today';
@@ -157,7 +162,7 @@
   async function draw() {
     const c = cfg();
     box.innerHTML = 'Loading...';
-    await sync();
+    await flush();
     let r, err = '';
     try { r = await fetchReport(range); } catch (e) { err = e.message; }
     let body;
@@ -172,10 +177,10 @@
     }
     box.innerHTML = '<div style="font-weight:bold;margin-bottom:6px">MARS GroupMe — rep threads (shared, whole team)</div>' +
       ['hour', 'today', 'week', 'month'].map((k) => `<button data-k="${k}" style="margin-right:4px;${k === range ? 'font-weight:bold' : ''}">${k === 'hour' ? 'last hour' : k}</button>`).join('') + '<button id="mars-refresh" style="margin-left:6px">Refresh now</button>' + body +
-      (syncMsg ? `<div style="color:#b22;font-size:11px">${syncMsg}</div>` : '') +
-      '<div style="margin-top:6px;color:#666;font-size:11px">Shared across everyone who has the script. A message counts once it has been seen in someone\'s open GroupMe tab.</div>' +
+      (status || syncMsg ? `<div style="color:#b22;font-size:11px">${status || syncMsg}</div>` : '') + (progress ? `<div style="color:#666;font-size:11px">${progress}</div>` : '') +
+      '<div style="margin-top:6px;color:#666;font-size:11px">Shared across everyone who has the script. Reads every rep thread in the background - no need to open them. </div>' +
       '<div style="margin-top:6px"><a href="#" id="mars-set">settings</a></div>';
-    box.querySelector('#mars-refresh').onclick = () => { try { scan(); } catch (e) {} draw(); };
+    box.querySelector('#mars-refresh').onclick = () => { cycle().then(draw); };
     box.querySelectorAll('button[data-k]').forEach((b) => b.onclick = () => { range = b.dataset.k; draw(); });
     box.querySelector('#mars-set').onclick = (e) => {
       e.preventDefault();
@@ -184,5 +189,5 @@
     };
   }
   document.body.appendChild(box); document.body.appendChild(btn);
-  setInterval(scan, 5000); setInterval(sync, 30000); setInterval(() => { if (box.style.display !== "none") draw(); }, 20000); scan(); setTimeout(sync, 6000);
+  setInterval(cycle, 45000); setInterval(() => { if (box.style.display !== "none") draw(); }, 20000); setTimeout(cycle, 3000);
 })();
