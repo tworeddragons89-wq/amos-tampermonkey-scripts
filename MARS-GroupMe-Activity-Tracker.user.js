@@ -1,19 +1,24 @@
 // ==UserScript==
 // @name         MARS GroupMe Activity Tracker
 // @namespace    amos-exteriors
-// @version      0.1
+// @version      0.2
 // @description  Counts MARS team replies and team response time in GroupMe rep threads. Read-only: never posts anything.
 // @match        https://web.groupme.com/*
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/MARS-GroupMe-Activity-Tracker.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/MARS-GroupMe-Activity-Tracker.user.js
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_xmlhttpRequest
+// @connect      script.google.com
+// @connect      script.googleusercontent.com
 // @run-at       document-idle
 // ==/UserScript==
 (function () {
   'use strict';
   const TEAM = ['Andrew Thomas', 'Jeffrey', 'Hannah Beaver', 'Stephanie McNichols', 'Steve Newkirk'];
   const SHORT = { 'Andrew Thomas': 'Andrew', 'Jeffrey': 'Jeffrey LeClaire', 'Hannah Beaver': 'Hannah', 'Stephanie McNichols': 'Stephanie', 'Steve Newkirk': 'Steve' };
+  const ENDPOINT = 'https://script.google.com/a/macros/amosexteriors.com/s/AKfycbyWqIBNGTTfEFeeDocj3slRgNv6AaeTMT08lf1eJ6c7eHgUKPUM6cc4aNqq4kINHL4X/exec';
+  const TOKEN = 'amos-mars-audit-7f3a91c2d5e84b06';
   const SKIP_CHATS = /^MARS Team/i;
   const DEF = { replyMin: 2, bhStart: 8, bhEnd: 17, days: [1, 2, 3, 4, 5, 6] };
   const cfg = () => Object.assign({}, DEF, JSON.parse(GM_getValue('cfg', '{}')));
@@ -44,7 +49,8 @@
       const sender = head.replace(/\d{1,2}:\d{2}\s?[AP]M.*$/i, '').trim();
       const ts = Date.parse(d.textContent.trim() + ' ' + t.textContent.trim());
       if (!sender || isNaN(ts)) return;
-      m[id] = { c: chat, s: sender, t: ts, team: teamName(sender) };
+      if (ts < Date.now() - 8 * 864e5) return;
+      m[id] = { c: chat, s: sender, t: ts, team: teamName(sender), sent: 0 };
       changed = true;
     });
     if (changed) save(m);
@@ -88,6 +94,33 @@
 
   const fmt = (x) => x == null ? 'n/a' : (x >= 60 ? Math.floor(x / 60) + 'h ' + Math.round(x % 60) + 'm' : Math.round(x) + ' min');
 
+
+  // ---- Shared sheet sync ----
+  const gm = (opts) => new Promise((res, rej) => GM_xmlhttpRequest(Object.assign({ timeout: 60000,
+    onload: (r) => { try { res(JSON.parse(r.responseText)); } catch (e) { rej(new Error('Bad reply from the shared sheet (check the Web App URL / sign-in)')); } },
+    onerror: () => rej(new Error('Network error')), ontimeout: () => rej(new Error('Timed out')) }, opts)));
+  let syncing = false, syncMsg = '';
+  async function sync() {
+    if (syncing || false) return; syncing = true;
+    try {
+      const m = load();
+      const todo = Object.keys(m).filter((k) => !m[k].sent).slice(0, 200);
+      if (todo.length) {
+        const r = await gm({ method: 'POST', url: ENDPOINT, headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          data: JSON.stringify({ token: TOKEN, events: todo.map((k) => ({ id: 'gm-' + k, src: 'GM', ts: m[k].t, person: m[k].team || '', type: 'msg', where: m[k].c })) }) });
+        if (!r.ok) throw new Error(r.error || 'rejected');
+        const m2 = load(); todo.forEach((k) => { if (m2[k]) m2[k].sent = 1; }); save(m2);
+      }
+      syncMsg = '';
+    } catch (e) { syncMsg = 'Sync problem: ' + e.message; } finally { syncing = false; }
+  }
+  async function fetchReport(range) {
+    if (false) throw new Error('Web App URL not set in the script yet');
+    const r = await gm({ method: 'GET', url: ENDPOINT + '?action=report&token=' + TOKEN + '&range=' + range });
+    if (!r.ok) throw new Error(r.error || 'rejected');
+    return r;
+  }
+
   // ---- UI ----
   let range = 'today';
   const box = document.createElement('div');
@@ -96,24 +129,34 @@
   btn.textContent = 'MARS';
   btn.style.cssText = 'position:fixed;right:14px;bottom:20px;z-index:99999;background:#b22;color:#fff;border:0;border-radius:16px;padding:6px 14px;font:bold 12px Arial;cursor:pointer';
   btn.onclick = () => { box.style.display = box.style.display === 'none' ? 'block' : 'none'; draw(); };
-  function draw() {
-    const r = report(range), c = cfg();
-    box.innerHTML = '<div style="font-weight:bold;margin-bottom:6px">MARS GroupMe — rep threads</div>' +
-      ['today', 'week', 'month'].map(k => `<button data-k="${k}" style="margin-right:4px;${k === range ? 'font-weight:bold' : ''}">${k}</button>`).join('') +
-      '<table style="width:100%;margin-top:8px">' +
-      TEAM.map(n => `<tr><td>${SHORT[n]}</td><td style="text-align:right">${r.per[n]}</td></tr>`).join('') +
-      `<tr style="border-top:1px solid #999"><td><b>Team total replies</b></td><td style="text-align:right"><b>${r.total}</b></td></tr></table>` +
-      `<div style="margin-top:6px">Team response time (business hrs): avg <b>${fmt(r.avg)}</b>, median ${fmt(r.med)}, slowest ${fmt(r.worst)} (${r.n} answered)</div>` +
-      `<div>Est. time on replies: <b>${fmt(r.est)}</b> (${c.replyMin} min each)</div>` +
-      '<div style="margin-top:6px;color:#666;font-size:11px">Only counts messages seen while this page was open. Leads entered / AccuLynx: coming next.</div>' +
+  async function draw() {
+    const c = cfg();
+    box.innerHTML = 'Loading...';
+    await sync();
+    let r, err = '';
+    try { r = await fetchReport(range); } catch (e) { err = e.message; }
+    let body;
+    if (err) body = '<div style="color:#b22">' + err + '</div>';
+    else {
+      const per = r.gmPer || {}; let total = 0;
+      const rows = TEAM.map((n) => { const v = per[n] || 0; total += v; return `<tr><td>${SHORT[n]}</td><td style="text-align:right">${v}</td></tr>`; }).join('');
+      body = '<table style="width:100%;margin-top:8px">' + rows +
+        `<tr style="border-top:1px solid #999"><td><b>Team total replies</b></td><td style="text-align:right"><b>${total}</b></td></tr></table>` +
+        `<div style="margin-top:6px">Team response time (business hrs): avg <b>${fmt(r.resp.avg)}</b>, median ${fmt(r.resp.med)}, slowest ${fmt(r.resp.worst)} (${r.resp.n} answered)</div>` +
+        `<div>Est. time on replies: <b>${fmt(total * c.replyMin)}</b> (${c.replyMin} min each)</div>`;
+    }
+    box.innerHTML = '<div style="font-weight:bold;margin-bottom:6px">MARS GroupMe — rep threads (shared, whole team)</div>' +
+      ['today', 'week', 'month'].map((k) => `<button data-k="${k}" style="margin-right:4px;${k === range ? 'font-weight:bold' : ''}">${k}</button>`).join('') + body +
+      (syncMsg ? `<div style="color:#b22;font-size:11px">${syncMsg}</div>` : '') +
+      '<div style="margin-top:6px;color:#666;font-size:11px">Shared across everyone who has the script. A message counts once it has been seen in someone\'s open GroupMe tab.</div>' +
       '<div style="margin-top:6px"><a href="#" id="mars-set">settings</a></div>';
-    box.querySelectorAll('button[data-k]').forEach(b => b.onclick = () => { range = b.dataset.k; draw(); });
+    box.querySelectorAll('button[data-k]').forEach((b) => b.onclick = () => { range = b.dataset.k; draw(); });
     box.querySelector('#mars-set').onclick = (e) => {
       e.preventDefault();
-      const v = prompt('Minutes per GroupMe reply, business start hour, end hour (24h), comma separated', [c.replyMin, c.bhStart, c.bhEnd].join(','));
-      if (v) { const [a, b, d] = v.split(',').map(Number); if (a > 0 && b >= 0 && d > b) { GM_setValue('cfg', JSON.stringify({ replyMin: a, bhStart: b, bhEnd: d })); draw(); } }
+      const v = prompt('Estimated minutes per GroupMe reply', String(c.replyMin));
+      if (v && Number(v) > 0) { GM_setValue('cfg', JSON.stringify({ replyMin: Number(v) })); draw(); }
     };
   }
   document.body.appendChild(box); document.body.appendChild(btn);
-  setInterval(scan, 5000); scan();
+  setInterval(scan, 5000); setInterval(sync, 30000); scan(); setTimeout(sync, 6000);
 })();
