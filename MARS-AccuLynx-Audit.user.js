@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MARS AccuLynx Audit
 // @namespace    amos-exteriors
-// @version      0.2
+// @version      0.3
 // @description  Audit button on the AccuLynx dashboard: counts Activity Feed events for Mars 1, Mars 2, Jeffrey LeClaire, Hannah Beaver and Steve Newkirk. Read-only.
 // @match        https://my.acculynx.com/dashboard*
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/MARS-AccuLynx-Audit.user.js
@@ -315,5 +315,5 @@
   }
   document.body.appendChild(box); document.body.appendChild(btn);
   new MutationObserver(() => stampAll()).observe(document.body, { childList: true, subtree: true });
-  setTimeout(scan, 4000); setInterval(scan, 60000);
+  setTimeout(scan, 4000); setInterval(scan, 60000); setInterval(() => { if (box.style.display !== "none") draw(); }, 20000);
 })();
