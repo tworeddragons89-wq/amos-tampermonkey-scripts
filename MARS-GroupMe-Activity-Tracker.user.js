@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MARS GroupMe Activity Tracker
 // @namespace    amos-exteriors
-// @version      0.5
+// @version      0.6
 // @description  Counts MARS team replies and team response time in GroupMe rep threads. Read-only: never posts anything.
 // @match        https://web.groupme.com/*
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/MARS-GroupMe-Activity-Tracker.user.js
@@ -25,7 +25,7 @@
   const load = () => JSON.parse(GM_getValue('msgs', '{}'));
   const save = (m) => GM_setValue('msgs', JSON.stringify(m));
 
-  const TEAM_RX = { 'Andrew Thomas': /^andrew thomas/i, 'Jeffrey': /jeffrey/i, 'Hannah Beaver': /^hannah beaver/i, 'Stephanie McNichols': /^stephanie mc/i, 'Steve Newkirk': /^steve newkirk/i };
+  const TEAM_RX = { 'Andrew Thomas': /^andrew/i, 'Jeffrey': /jeffrey/i, 'Hannah Beaver': /^hannah beaver/i, 'Stephanie McNichols': /^stephanie mc/i, 'Steve Newkirk': /^steve newkirk/i };
   const teamName = (n) => TEAM.find((t) => TEAM_RX[t].test(n)) || null;
 
   function chatTitle() {
@@ -46,7 +46,7 @@
       const d = row.querySelector('[data-message-date]');
       if (!t || !d) return;
       const lines = row.innerText.split('\n').map(s => s.trim()).filter(Boolean);
-      const head = lines[0] || '';
+      const head = lines.find((l) => /\d{1,2}:\d{2}\s?[AP]M$/i.test(l)) || lines[0] || '';
       const sender = head.replace(/\d{1,2}:\d{2}\s?[AP]M.*$/i, '').trim();
       const ts = Date.parse(d.textContent.trim() + ' ' + t.textContent.trim());
       if (!sender || isNaN(ts)) return;
