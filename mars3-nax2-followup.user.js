@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Mars 3 NAX2 Follow-Up (AccuLynx)
 // @namespace    amos-exteriors.andrew
-// @version      1.8
+// @version      1.16
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars3-nax2-followup.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars3-nax2-followup.user.js
-// @description  Adds a "Mars 3" button to AccuLynx jobs. One click: reads NAX2 history, moves the Mars 3 appointment (1 mo / 3 mo / 6 mo / 1 yr), posts the AST comment, and texts the customer.
+// @description  Adds "Mars 3" and "Mars 1" buttons to AccuLynx jobs. One click: reads NAX2 history, moves the Mars 3 or Mars 1 appointment (1 mo / 3 mo / 6 mo / 1 yr), posts the AST comment, and texts the customer.
 // @match        https://my.acculynx.com/jobs/*
 // @grant        none
 // @run-at       document-idle
@@ -51,7 +51,8 @@
   const jobId = () => (location.pathname.match(/\/jobs\/([0-9a-f-]{36})/i) || [])[1];
   const getState = () => { try { return JSON.parse(sessionStorage.getItem(KEY)); } catch (e) { return null; } };
   const setState = (s) => sessionStorage.setItem(KEY, JSON.stringify(s));
-  const clearState = () => sessionStorage.removeItem(KEY);
+  let lastState = null;
+  const clearState = () => { lastState = getState(); sessionStorage.removeItem(KEY); };
 
   function go(path) {
     const url = '/jobs/' + getState().job + path;
@@ -76,11 +77,11 @@
     if (!box) {
       box = document.createElement('div');
       box.id = 'm3-status';
-      box.style.cssText = 'position:fixed;right:20px;bottom:150px;z-index:99999;max-width:340px;padding:10px 14px;border-radius:6px;font:13px/1.4 sans-serif;color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);white-space:pre-wrap';
+      box.style.cssText = 'position:fixed;right:20px;bottom:195px;z-index:99999;max-width:340px;padding:10px 14px;border-radius:6px;font:13px/1.4 sans-serif;color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);white-space:pre-wrap';
       document.body.appendChild(box);
     }
     box.style.background = kind === 'err' ? '#c62828' : kind === 'ok' ? '#2e7d32' : '#1565c0';
-    box.textContent = 'Mars 3 NAX2: ' + msg;
+    box.textContent = calName(getState() || lastState) + ' NAX2: ' + msg;
   }
 
   function fail(msg) {
@@ -126,22 +127,32 @@
   }
 
   // ---------- button ----------
+  // Two buttons, same NAX2 rule. Each moves the appointment on its own calendar.
+  const BUTTONS = [
+    { id: 'm3-btn', cal: 'Mars 3', bottom: 95, color: '#ef6c00' },
+    { id: 'm1-btn', cal: 'Mars 1', bottom: 140, color: '#1565c0' },
+  ];
   function addButton() {
-    if (document.getElementById('m3-btn') || !document.body) return;
-    const b = document.createElement('button');
-    b.id = 'm3-btn';
-    b.textContent = 'Mars 3';
-    b.title = 'NAX2 follow-up: move appointment, post comment, text customer';
-    b.style.cssText = 'position:fixed;right:20px;bottom:95px;z-index:99999;padding:10px 18px;background:#ef6c00;color:#fff;border:none;border-radius:22px;font:bold 14px sans-serif;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.35)';
-    b.onclick = () => {
-      if (!jobId()) return alert('Open a job first.');
-      const s = getState();
-      if (s && s.job === jobId() && !confirm('A Mars 3 run is already in progress on this job. Start over?')) return;
-      setState({ job: jobId(), step: 'overview' });
-      go('');
-    };
-    document.body.appendChild(b);
+    if (!document.body) return;
+    for (const cfg of BUTTONS) {
+      if (document.getElementById(cfg.id)) continue;
+      const b = document.createElement('button');
+      b.id = cfg.id;
+      b.textContent = cfg.cal;
+      b.title = `NAX2 follow-up on the ${cfg.cal} calendar: move appointment, post comment, text customer`;
+      b.style.cssText = `position:fixed;right:20px;bottom:${cfg.bottom}px;z-index:99999;padding:10px 18px;background:${cfg.color};color:#fff;border:none;border-radius:22px;font:bold 14px sans-serif;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.35)`;
+      b.onclick = () => {
+        if (!jobId()) return alert('Open a job first.');
+        const s = getState();
+        if (s && s.job === jobId() && !confirm('A NAX2 run is already in progress on this job. Start over?')) return;
+        setState({ job: jobId(), step: 'overview', cal: cfg.cal });
+        go('');
+      };
+      document.body.appendChild(b);
+    }
   }
+  const calName = (s) => (s && s.cal) || 'Mars 3';
+  const calRe = (s) => new RegExp('^' + calName(s).replace(/\s+/g, '\\s*') + '\\b', 'i');
 
   // ---------- steps ----------
   function dd(label) {
@@ -160,7 +171,7 @@
     const phoneDd = phoneDt ? phoneDt.nextElementSibling : null;
     const lead = txt(dd('Lead Source:'));
     const trade = txt(dd('Trade:'));
-    const name = txt(nameDd);
+    const name = txt(nameDd).replace(/\b[A-Z]{2,3}-\d+\b/gi, '').replace(/^[\s:#\-–|]+|[\s:#\-–|]+$/g, '').replace(/\s+/g, ' ').trim();
     const address = addrDd ? addrDd.innerText.split('\n').map((x) => x.trim()).filter(Boolean).join(' ').replace(/\s+,/g, ',') : '';
     const phoneText = phoneDd ? phoneDd.innerText : '';
     const repName = (lead.split(':')[1] || '').trim().split(/\s+/)[0] || '';
@@ -173,6 +184,12 @@
     // Phone label is "Phone (1):"; wait up to 6s for the opt-in text to render
     await waitFor(() => /Text opt in:/i.test(document.body.innerText), 6000).catch(() => null);
     s.optIn = /Text opt in:\s*Yes/i.test(phoneText) || /Text opt in:\s*Yes/i.test(document.body.innerText);
+    // Remember the opted-in phone number and full name so the Send To search has more than a first name to go on
+    const allPhones = [...document.querySelectorAll('dt')].filter((d) => /^Phone/.test(txt(d))).map((d) => d.nextElementSibling ? d.nextElementSibling.innerText : '');
+    const optLine = allPhones.find((p) => /Text opt in:\s*Yes/i.test(p)) || phoneText;
+    const pm = optLine.match(/\(?\d{3}\)?[\s.-]*\d{3}[\s.-]*\d{4}/);
+    s.phone = pm ? pm[0].replace(/\D/g, '') : '';
+    s.fullName = name;
     s.step = 'readComments';
     setState(s);
     go('/comments');
@@ -190,7 +207,7 @@
 
   async function stepReadComments(s) {
     status('Reading comments for earlier NAX2 steps…');
-    await waitFor(() => [...document.querySelectorAll('textarea.ax-textarea__input')].some(visible));
+    await waitFor(() => [...document.querySelectorAll('textarea.ax-textarea__input, textarea.accu-textarea__textarea')].some(visible));
     await sleep(1500);
     await expandAll();
     const body = document.body.innerText;
@@ -214,7 +231,7 @@
     const parts = product.split(/\s*(?:\/|,|&|\+|\band\b)\s*/).filter(Boolean);
     if (parts.length > 1) product = parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1];
 
-    const draft = `Hey ${s.first}! This is Andrew with Amos Exteriors. You met with ${s.rep} at ${s.met}. I was calling about the ${product} at ${s.address}. Call me back when you get a chance. Andrew: (317) 359-3414`;
+    const draft = `Hey ${s.first}! This is Andrew with Amos Exteriors. You met with ${s.rep} at ${s.met}. I was calling about the ${product} at ${s.address}. Call me back when you get a chance.`;
 
     const summary = `Last NAX2 on this job: ${found < 0 ? 'none' : STEPS[found].label}\n` +
       `Next step: ${next.label}  →  new appointment date ${mdy(newDate)}\n` +
@@ -235,15 +252,15 @@
   }
 
   async function stepMoveAppt(s) {
-    status('Moving the Mars 3 appointment to ' + s.dateStr + '…');
+    status('Moving the ' + calName(s) + ' appointment to ' + s.dateStr + '…');
     const rows = await waitFor(() => {
       const r = [...document.querySelectorAll('tr.appointment-table-row')];
       return r.length ? r : null;
     }, 15000).catch(() => null);
     if (!rows) return fail('No appointments found on this job.');
-    const mars = rows.filter((r) => /^Mars 3/i.test(txt(r.children[0])));
-    if (!mars.length) return fail('No Mars 3 appointment found on this job.');
-    if (mars.length > 1) return fail('This job has more than one Mars 3 appointment. Please move the right one by hand.');
+    const mars = rows.filter((r) => calRe(s).test(txt(r.children[0])));
+    if (!mars.length) return fail('No ' + calName(s) + ' appointment found on this job.');
+    if (mars.length > 1) return fail('This job has more than one ' + calName(s) + ' appointment. Please move the right one by hand.');
     const row = mars[0];
     const editBtn = row.children[7] && row.children[7].querySelector('button');
     if (!editBtn) return fail('Could not find the edit (pencil) button.');
@@ -280,7 +297,7 @@
     const shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const shown = `${shortMonths[s.date.m]} ${s.date.d}, ${s.date.y}`;
     const moved = () => [...document.querySelectorAll('tr.appointment-table-row')]
-      .some((r) => /^Mars 3/i.test(txt(r.children[0])) && txt(r.children[4]).startsWith(shown));
+      .some((r) => calRe(s).test(txt(r.children[0])) && txt(r.children[4]).startsWith(shown));
     let ok = false;
     // Click the Save inside the "Notify attendees" panel; retry a few times if it doesn't take.
     for (let i = 0; i < 4 && !ok; i++) {
@@ -300,7 +317,7 @@
 
   async function stepPost(s) {
     status('Posting the comment…');
-    const ta = await waitFor(() => [...document.querySelectorAll('textarea.ax-textarea__input')].find(visible));
+    const ta = await waitFor(() => [...document.querySelectorAll('textarea.ax-textarea__input, textarea.accu-textarea__textarea')].find(visible));
     await sleep(1000);
     ta.focus();
     setVal(ta, `AST - NAX2 moved out ${s.stepLabel} for a follow up\n${s.dateStr}`);
@@ -320,18 +337,57 @@
       return status(`Done: ${s.stepLabel} NAX2, moved to ${s.dateStr}. Customer NOT opted in to texts, so no text was sent.`, 'ok');
     }
 
+    // Reload the Messages page before texting. After a comment posts, AccuLynx redraws the
+    // text form, which wiped out the name the script had typed — the cause of the missed texts.
+    s.step = 'text';
+    setState(s);
+    go('/comments');
+  }
+
+  async function stepText(s) {
     status('Sending the text…');
+    await waitFor(() => [...document.querySelectorAll('.ax-tabs__tab')].some((t) => txt(t) === 'Text Message'));
+    await sleep(2500); // let the page finish loading
     const tab = [...document.querySelectorAll('.ax-tabs__tab')].find((t) => txt(t) === 'Text Message');
     click(tab);
-    const to = await waitFor(() => [...document.querySelectorAll('input.ti-new-tag-input')].find(visible));
+    const getTo = () => [...document.querySelectorAll('input.ti-new-tag-input')].find(visible);
+    await waitFor(getTo);
+    await sleep(1500);
+    let to = getTo();
+    // Search Send To by the lead's FULL name (e.g. "Richard and Stephanie Graham") — always finds the right contact
+    // Strip job numbers like "IN-37285" so only the person's name is searched
+    const full = (s.fullName || document.title.split('·')[0]).replace(/\b[A-Z]{2,3}-\d+\b/gi, '').replace(/[:#\-–|]+\s*$/,'').replace(/\s+/g, ' ').trim();
+    const p = s.phone || '';
     to.focus();
-    setVal(to, s.first);
-    const item = await waitFor(() => [...document.querySelectorAll('.ti-autocomplete li.ti-item')].find((li) => visible(li)), 10000).catch(() => null);
-    if (!item) return fail('No contact found for "' + s.first + '" in Send To. Comment and appointment are done; send the text by hand.');
+    setVal(to, '');
+    await sleep(300);
+    setVal(to, full);
+    to.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: full.slice(-1) }));
+    // The list fills in stages (partial matches/coworkers first), so wait for an entry WITH the full name.
+    // Re-type the name every 5s in case the search didn't fire. Up to 25s total.
+    const norm = (x) => x.toLowerCase().replace(/\s+/g, ' ').trim();
+    const findNamed = () => {
+      const li = [...document.querySelectorAll('.ti-autocomplete li.ti-item')].filter(visible)
+        .filter((l) => norm(l.innerText).includes(norm(full)));
+      return li.length ? li : null;
+    };
+    let named = null;
+    for (let i = 0; i < 5 && !named; i++) {
+      if (i > 0) {
+        to = getTo() || to; // grab the box again in case the page redrew it
+        to.focus(); setVal(to, ''); await sleep(300); setVal(to, full);
+        to.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: full.slice(-1) }));
+      }
+      named = await waitFor(findNamed, 5000).catch(() => null);
+    }
+    named = named || [];
+    const item = (p && named.find((li) => li.innerText.replace(/\D/g, '').includes(p))) || named[0] || null;
+    if (!item) return fail('No contact named "' + full + '" in Send To. Comment and appointment are done; send the text by hand.');
     click(item.firstElementChild || item);
     await waitFor(() => document.querySelector('.ti-tags li.ti-tag'), 5000).catch(() => null);
+    if (!document.querySelector('.ti-tags li.ti-tag')) { click(item); await sleep(1000); }
     if (!document.querySelector('.ti-tags li.ti-tag')) return fail('Could not pick the text recipient. Send the text by hand.');
-    const sms = [...document.querySelectorAll('textarea.ax-textarea__input')].find(visible);
+    const sms = [...document.querySelectorAll('textarea.ax-textarea__input, textarea.accu-textarea__textarea')].find(visible);
     sms.focus();
     setVal(sms, s.message);
     await sleep(500);
@@ -355,6 +411,7 @@
       else if (s.step === 'readComments' && path === base + '/comments') await stepReadComments(s);
       else if (s.step === 'moveAppt' && path === base + '/appointments') await stepMoveAppt(s);
       else if (s.step === 'post' && path === base + '/comments') await stepPost(s);
+      else if (s.step === 'text' && path === base + '/comments') await stepText(s);
     } catch (e) {
       fail(e.message || String(e));
     }
