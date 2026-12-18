@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars NAX2 Follow-Up - Jeff LeClaire (AccuLynx)
 // @namespace    amos-exteriors.jeff
-// @version      1.0
+// @version      1.2
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-nax2-jeff.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-nax2-jeff.user.js
 // @description  Adds "Mars 3" and "Mars 1" buttons to AccuLynx jobs. One click: reads NAX2 history, moves the Mars 3 or Mars 1 appointment (1 mo / 3 mo / 6 mo / 1 yr), posts the JL comment, and texts the customer.
@@ -73,10 +73,10 @@
 
   // ---------- status box ----------
   function status(msg, kind) {
-    let box = document.getElementById('m3-status');
+    let box = document.getElementById('jl-status');
     if (!box) {
       box = document.createElement('div');
-      box.id = 'm3-status';
+      box.id = 'jl-status';
       box.style.cssText = 'position:fixed;right:20px;bottom:195px;z-index:99999;max-width:340px;padding:10px 14px;border-radius:6px;font:13px/1.4 sans-serif;color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);white-space:pre-wrap';
       document.body.appendChild(box);
     }
@@ -115,7 +115,7 @@
       const mk = (label, bg, fg) => { const b = document.createElement('button'); b.textContent = label; b.style.cssText = `padding:8px 18px;border:none;border-radius:4px;background:${bg};color:${fg};font:bold 14px sans-serif;cursor:pointer`; return b; };
       const cancel = mk('Cancel', '#ddd', '#222');
       const run = mk('Run', '#ef6c00', '#fff');
-      cancel.id = 'm3-cancel'; run.id = 'm3-run';
+      cancel.id = 'jl-cancel'; run.id = 'jl-run';
       cancel.onclick = () => { wrap.remove(); resolve(null); };
       run.onclick = () => { const v = ta ? ta.value : ''; wrap.remove(); resolve(v); };
       row.append(cancel, run);
@@ -129,8 +129,8 @@
   // ---------- button ----------
   // Two buttons, same NAX2 rule. Each moves the appointment on its own calendar.
   const BUTTONS = [
-    { id: 'm3-btn', cal: 'Mars 3', bottom: 95, color: '#ef6c00' },
-    { id: 'm1-btn', cal: 'Mars 1', bottom: 140, color: '#1565c0' },
+    { id: 'jl-m3-btn', cal: 'Mars 3', bottom: 95, color: '#ef6c00' },
+    { id: 'jl-m1-btn', cal: 'Mars 1', bottom: 140, color: '#1565c0' },
   ];
   function addButton() {
     if (!document.body) return;
@@ -138,7 +138,7 @@
       if (document.getElementById(cfg.id)) continue;
       const b = document.createElement('button');
       b.id = cfg.id;
-      b.textContent = cfg.cal;
+      b.textContent = cfg.cal + ' (JL)';
       b.title = `NAX2 follow-up on the ${cfg.cal} calendar: move appointment, post comment, text customer`;
       b.style.cssText = `position:fixed;right:20px;bottom:${cfg.bottom}px;z-index:99999;padding:10px 18px;background:${cfg.color};color:#fff;border:none;border-radius:22px;font:bold 14px sans-serif;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.35)`;
       b.onclick = () => {
@@ -231,7 +231,7 @@
     const parts = product.split(/\s*(?:\/|,|&|\+|\band\b)\s*/).filter(Boolean);
     if (parts.length > 1) product = parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1];
 
-    const draft = `Hey ${s.first}! This is Jeff with Amos Exteriors. You met with ${s.rep} at ${s.met}. I was calling about the ${product} at ${s.address}. Call me back when you get a chance.`;
+    const draft = `Hey ${s.first}! This is Jeff with Amos Exteriors. You met with ${s.rep} at ${s.met}. I was calling about the ${product} at ${s.address}. Call me back at (317) 359-3414 when you get a chance.`;
 
     const summary = `Last NAX2 on this job: ${found < 0 ? 'none' : STEPS[found].label}\n` +
       `Next step: ${next.label}  →  new appointment date ${mdy(newDate)}\n` +
@@ -388,6 +388,9 @@
     if (!document.querySelector('.ti-tags li.ti-tag')) { click(item); await sleep(1000); }
     if (!document.querySelector('.ti-tags li.ti-tag')) return fail('Could not pick the text recipient. Send the text by hand.');
     const sms = [...document.querySelectorAll('textarea.ax-textarea__input, textarea.accu-textarea__textarea')].find(visible);
+    // Turn off AccuLynx's 'Include signature' (it adds the logged-in user's name/number); the text carries the company number instead
+    const sig = [...document.querySelectorAll('input[type=checkbox]')].find((c) => visible(c.closest('label') || c.parentElement) && /Include signature/i.test(txt(c.closest('label') || c.parentElement.parentElement || c.parentElement)));
+    if (sig && sig.checked) { click(sig); await sleep(300); if (sig.checked) { sig.checked = false; sig.dispatchEvent(new Event('change', { bubbles: true })); } }
     sms.focus();
     setVal(sms, s.message);
     await sleep(500);
