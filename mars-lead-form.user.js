@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.10.15
+// @version      1.10.16
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -120,7 +120,7 @@
 
   /* ===================== ADDRESS ===================== */
   const SW = 'street|st|road|rd|drive|dr|lane|ln|avenue|ave|court|ct|circle|cir|way|boulevard|blvd|place|pl|trail|trl|parkway|pkwy|highway|hwy|pike|terrace|ter|loop|run|cove|cv|bend|point|pt|path|square|sq';
-  const titleCase = s => s.split(/(\s+)/).map(w => /^[A-Z][a-z]+[A-Z][a-z]+$/.test(w) ? w : w.toLowerCase().replace(/\b([a-z])/g, c => c.toUpperCase())).join('');
+  const titleCase = s => s.split(/(\s+)/).map((w, i) => /^[A-Z][a-z]+[A-Z][a-z]+$/.test(w) ? w : (i > 0 && /^and$/i.test(w) ? 'and' : w.toLowerCase().replace(/\b([a-z])/g, c => c.toUpperCase()))).join('');   // 1.10.16: "Brady and Beth" - the word "and" stays lowercase
   function splitAddress(addr) {
     let a = (addr || '').replace(/\s+/g, ' ').trim();
     const zips = [...a.matchAll(/\b(\d{5})(?:-\d{4})?\b/g)].filter(m => m.index > 0);
