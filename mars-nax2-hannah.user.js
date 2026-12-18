@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars NAX2 Follow-Up - Hannah Beaver (AccuLynx)
 // @namespace    amos-exteriors.hannah
-// @version      1.2
+// @version      1.3
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-nax2-hannah.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-nax2-hannah.user.js
 // @description  Adds "Mars 3" and "Mars 1" buttons to AccuLynx jobs. One click: reads NAX2 history, moves the Mars 3 or Mars 1 appointment (1 mo / 3 mo / 6 mo / 1 yr), posts the HNB comment, and texts the customer.
@@ -231,7 +231,7 @@
     const parts = product.split(/\s*(?:\/|,|&|\+|\band\b)\s*/).filter(Boolean);
     if (parts.length > 1) product = parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1];
 
-    const draft = `Hey ${s.first}! This is Hannah with Amos Exteriors. You met with ${s.rep} at ${s.met}. I was calling about the ${product} at ${s.address}. Call me back at (317) 359-3414 when you get a chance.`;
+    const draft = `Hey ${s.first}! This is Hannah with Amos Exteriors. You met with ${s.rep} at ${s.met}. I was calling about the ${product} at ${s.address}. Call me back at (317) 359-3414 when you get a chance. Visit us at www.amosexteriors.com`;
 
     const summary = `Last NAX2 on this job: ${found < 0 ? 'none' : STEPS[found].label}\n` +
       `Next step: ${next.label}  →  new appointment date ${mdy(newDate)}\n` +
