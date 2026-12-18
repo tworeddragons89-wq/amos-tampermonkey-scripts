@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars NAX2 Follow-Up - Hannah Beaver (AccuLynx)
 // @namespace    amos-exteriors.hannah
-// @version      1.3
+// @version      1.4
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-nax2-hannah.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-nax2-hannah.user.js
 // @description  Adds "Mars 3" and "Mars 1" buttons to AccuLynx jobs. One click: reads NAX2 history, moves the Mars 3 or Mars 1 appointment (1 mo / 3 mo / 6 mo / 1 yr), posts the HNB comment, and texts the customer.
@@ -71,6 +71,18 @@
     return d;
   }
 
+  // ---------- run log (kept in this browser so a failed run can be traced) ----------
+  const LOGKEY = 'mars_nax2_runlog';
+  function logIt(msg) {
+    try {
+      const L = JSON.parse(localStorage.getItem(LOGKEY) || '[]');
+      const st = getState() || lastState || {};
+      L.push(new Date().toLocaleString() + ' | ' + (document.title.split('·')[0] || '').trim() + ' | ' + (st.cal || '') + ' | step=' + (st.step || '-') + ' | ' + msg);
+      localStorage.setItem(LOGKEY, JSON.stringify(L.slice(-400)));
+    } catch (e) { /* ignore */ }
+  }
+  window.marsNax2Log = () => { try { return JSON.parse(localStorage.getItem(LOGKEY) || '[]').join('\n'); } catch (e) { return ''; } };
+
   // ---------- status box ----------
   function status(msg, kind) {
     let box = document.getElementById('hnb-status');
@@ -82,6 +94,7 @@
     }
     box.style.background = kind === 'err' ? '#c62828' : kind === 'ok' ? '#2e7d32' : '#1565c0';
     box.textContent = calName(getState() || lastState) + ' NAX2: ' + msg;
+    logIt((kind || 'info') + ': ' + msg);
   }
 
   function fail(msg) {
@@ -182,7 +195,8 @@
     s.met = /event/i.test(lead) ? 'the event' : 'the home';
     s.trade = trade;
     // Phone label is "Phone (1):"; wait up to 6s for the opt-in text to render
-    await waitFor(() => /Text opt in:/i.test(document.body.innerText), 6000).catch(() => null);
+    await waitFor(() => /Text opt in:/i.test(document.body.innerText), 15000).catch(() => null);
+    await sleep(500);
     s.optIn = /Text opt in:\s*Yes/i.test(phoneText) || /Text opt in:\s*Yes/i.test(document.body.innerText);
     // Remember the opted-in phone number and full name so the Send To search has more than a first name to go on
     const allPhones = [...document.querySelectorAll('dt')].filter((d) => /^Phone/.test(txt(d))).map((d) => d.nextElementSibling ? d.nextElementSibling.innerText : '');
@@ -190,6 +204,7 @@
     const pm = optLine.match(/\(?\d{3}\)?[\s.-]*\d{3}[\s.-]*\d{4}/);
     s.phone = pm ? pm[0].replace(/\D/g, '') : '';
     s.fullName = name;
+    logIt('overview read: name=' + name + ' optIn=' + s.optIn + ' phoneLine=' + (phoneText || '').replace(/\s+/g, ' ').slice(0, 60));
     s.step = 'readComments';
     setState(s);
     go('/comments');
@@ -344,14 +359,28 @@
     go('/comments');
   }
 
+  // If the text step hits a snag, reload the page and try the text again (up to 2 more times)
+  function retryText(s, why) {
+    s.textTries = (s.textTries || 0) + 1;
+    logIt('text attempt ' + s.textTries + ' failed: ' + why);
+    if (s.textTries <= 2) {
+      status('Text did not go through (' + why + '). Retrying (' + s.textTries + ' of 2)…');
+      setState(s);
+      setTimeout(() => location.reload(), 1500);
+      return;
+    }
+    fail(why + ' (tried 3 times). Comment and appointment are done; send the text by hand.');
+  }
+
   async function stepText(s) {
     status('Sending the text…');
-    await waitFor(() => [...document.querySelectorAll('.ax-tabs__tab')].some((t) => txt(t) === 'Text Message'));
+    const tabOk = await waitFor(() => [...document.querySelectorAll('.ax-tabs__tab')].some((t) => txt(t) === 'Text Message'), 20000).catch(() => false);
+    if (!tabOk) return retryText(s, 'Text Message tab never appeared');
     await sleep(2500); // let the page finish loading
     const tab = [...document.querySelectorAll('.ax-tabs__tab')].find((t) => txt(t) === 'Text Message');
     click(tab);
     const getTo = () => [...document.querySelectorAll('input.ti-new-tag-input')].find(visible);
-    await waitFor(getTo);
+    if (!(await waitFor(getTo, 15000).catch(() => null))) { click(tab); if (!(await waitFor(getTo, 8000).catch(() => null))) return retryText(s, 'Send To box never appeared'); }
     await sleep(1500);
     let to = getTo();
     // Search Send To by the lead's FULL name (e.g. "Richard and Stephanie Graham") — always finds the right contact
@@ -382,11 +411,11 @@
     }
     named = named || [];
     const item = (p && named.find((li) => li.innerText.replace(/\D/g, '').includes(p))) || named[0] || null;
-    if (!item) return fail('No contact named "' + full + '" in Send To. Comment and appointment are done; send the text by hand.');
+    if (!item) return retryText(s, 'no contact named "' + full + '" showed in Send To');
     click(item.firstElementChild || item);
     await waitFor(() => document.querySelector('.ti-tags li.ti-tag'), 5000).catch(() => null);
     if (!document.querySelector('.ti-tags li.ti-tag')) { click(item); await sleep(1000); }
-    if (!document.querySelector('.ti-tags li.ti-tag')) return fail('Could not pick the text recipient. Send the text by hand.');
+    if (!document.querySelector('.ti-tags li.ti-tag')) return retryText(s, 'could not pick the recipient');
     const sms = [...document.querySelectorAll('textarea.ax-textarea__input, textarea.accu-textarea__textarea')].find(visible);
     // Turn off AccuLynx's 'Include signature' (it adds the logged-in user's name/number); the text carries the company number instead
     const sig = [...document.querySelectorAll('input[type=checkbox]')].find((c) => visible(c.closest('label') || c.parentElement) && /Include signature/i.test(txt(c.closest('label') || c.parentElement.parentElement || c.parentElement)));
@@ -395,12 +424,34 @@
     setVal(sms, s.message);
     await sleep(500);
     const send = [...document.querySelectorAll('button')].find((b) => txt(b) === 'Send' && visible(b));
-    if (!send || send.disabled) return fail('Send button not available.');
+    if (!send || send.disabled) return retryText(s, 'Send button not available (recipient=' + document.querySelectorAll('.ti-tags li.ti-tag').length + ', message length=' + (sms.value || '').length + ')');
+    // Count how many times this exact message is already in the feed, so an old identical text can't fool the check
+    const countMsg = () => document.body.innerText.split(s.message).length - 1;
+    s.countBefore = countMsg();
+    logIt('clicking Send to ' + txt(document.querySelector('.ti-tags li.ti-tag')) + ' (copies already in feed: ' + s.countBefore + ')');
     click(send);
-    const sent = await waitFor(() => /Text message submitted successfully/i.test(document.body.innerText), 15000).catch(() => false);
+    // Success = the green toast OR one more copy of the message in the feed
+    const sent = await waitFor(() => /Text message submitted successfully/i.test(document.body.innerText) || countMsg() > s.countBefore, 20000).catch(() => false);
+    if (!sent) {
+      // Make sure it really didn't send before retrying, so the customer never gets two texts
+      s.step = 'verifyText'; setState(s); logIt('no confirmation seen; reloading to check the feed');
+      setTimeout(() => location.reload(), 1500);
+      return;
+    }
     clearState();
-    if (!sent) return status('Comment posted and appointment moved, but I did not see "Text message submitted successfully". Check the text.', 'err');
     status(`Done: ${s.stepLabel} NAX2, moved to ${s.dateStr}, text sent.`, 'ok');
+  }
+
+  async function stepVerifyText(s) {
+    status('Checking whether the text went out…');
+    await waitFor(() => [...document.querySelectorAll('.ax-tabs__tab')].length, 20000).catch(() => null);
+    await sleep(4000);
+    if (document.body.innerText.split(s.message).length - 1 > (s.countBefore || 0)) {
+      clearState();
+      return status(`Done: ${s.stepLabel} NAX2, moved to ${s.dateStr}, text sent.`, 'ok');
+    }
+    s.step = 'text';
+    return retryText(s, 'text not found in the feed after Send');
   }
 
   // ---------- runner ----------
@@ -415,7 +466,10 @@
       else if (s.step === 'moveAppt' && path === base + '/appointments') await stepMoveAppt(s);
       else if (s.step === 'post' && path === base + '/comments') await stepPost(s);
       else if (s.step === 'text' && path === base + '/comments') await stepText(s);
+      else if (s.step === 'verifyText' && path === base + '/comments') await stepVerifyText(s);
     } catch (e) {
+      logIt('ERROR ' + (e && e.stack ? e.stack.split('\n').slice(0, 3).join(' / ') : e));
+      if (s.step === 'text') return retryText(s, e.message || String(e));
       fail(e.message || String(e));
     }
   }
