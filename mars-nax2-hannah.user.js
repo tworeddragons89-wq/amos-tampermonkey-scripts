@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars NAX2 Follow-Up - Hannah Beaver (AccuLynx)
 // @namespace    amos-exteriors.hannah
-// @version      1.4
+// @version      1.5
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-nax2-hannah.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-nax2-hannah.user.js
 // @description  Adds "Mars 3" and "Mars 1" buttons to AccuLynx jobs. One click: reads NAX2 history, moves the Mars 3 or Mars 1 appointment (1 mo / 3 mo / 6 mo / 1 yr), posts the HNB comment, and texts the customer.
@@ -394,20 +394,27 @@
     to.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: full.slice(-1) }));
     // The list fills in stages (partial matches/coworkers first), so wait for an entry WITH the full name.
     // Re-type the name every 5s in case the search didn't fire. Up to 25s total.
-    const norm = (x) => x.toLowerCase().replace(/\s+/g, ' ').trim();
+    const norm = (x) => (x || '').toLowerCase().replace(/[\s\u00a0]+/g, ' ').trim();
     const findNamed = () => {
       const li = [...document.querySelectorAll('.ti-autocomplete li.ti-item')].filter(visible)
         .filter((l) => norm(l.innerText).includes(norm(full)));
       return li.length ? li : null;
     };
+    // Some contacts are saved with extra spaces (e.g. "Jody  Ivens"), which makes AccuLynx's search for the
+    // full name come up empty. So if the full name finds nothing, search by first name, then last name —
+    // but still only pick the entry whose name (spaces cleaned up) matches the lead's full name.
+    const parts = full.split(' ').filter(Boolean);
+    const queries = [full, full, parts[0], parts[parts.length - 1], full].filter(Boolean);
     let named = null;
-    for (let i = 0; i < 5 && !named; i++) {
+    for (let i = 0; i < queries.length && !named; i++) {
+      const q = queries[i];
       if (i > 0) {
         to = getTo() || to; // grab the box again in case the page redrew it
-        to.focus(); setVal(to, ''); await sleep(300); setVal(to, full);
-        to.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: full.slice(-1) }));
+        to.focus(); setVal(to, ''); await sleep(300); setVal(to, q);
+        to.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: q.slice(-1) }));
       }
       named = await waitFor(findNamed, 5000).catch(() => null);
+      logIt('Send To search "' + q + '": ' + (named ? 'found ' + named.length : 'no match'));
     }
     named = named || [];
     const item = (p && named.find((li) => li.innerText.replace(/\D/g, '').includes(p))) || named[0] || null;
