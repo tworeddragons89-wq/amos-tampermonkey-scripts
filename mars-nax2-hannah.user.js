@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars NAX2 Follow-Up - Hannah Beaver (AccuLynx)
 // @namespace    amos-exteriors.hannah
-// @version      1.5
+// @version      1.6
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-nax2-hannah.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-nax2-hannah.user.js
 // @description  Adds "Mars 3" and "Mars 1" buttons to AccuLynx jobs. One click: reads NAX2 history, moves the Mars 3 or Mars 1 appointment (1 mo / 3 mo / 6 mo / 1 yr), posts the HNB comment, and texts the customer.
@@ -147,8 +147,14 @@
   ];
   function addButton() {
     if (!document.body) return;
+    // Show each button only when the job is assigned to that Mars user (the rep shown at the top right of the job)
+    const repEl = document.querySelector('.job-rep-wrapper .rep-name');
+    const assigned = repEl ? txt(repEl) : '';
     for (const cfg of BUTTONS) {
-      if (document.getElementById(cfg.id)) continue;
+      const mine = new RegExp('^' + cfg.cal.replace(/\s+/g, '\\s*') + '\\b', 'i').test(assigned);
+      const existing = document.getElementById(cfg.id);
+      if (!mine) { if (existing) existing.remove(); continue; }
+      if (existing) continue;
       const b = document.createElement('button');
       b.id = cfg.id;
       b.textContent = cfg.cal + ' (HNB)';
