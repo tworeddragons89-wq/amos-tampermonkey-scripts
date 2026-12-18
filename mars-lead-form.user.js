@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.10.16
+// @version      1.10.17
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -1940,6 +1940,88 @@
     await waitFor(() => /re-?opened successfully/i.test(bodyText()), 25000);
     await sleep(3000);
   }
+
+  /* ---------- 1.10.17: DUPLICATE - new phone number on the old contact; the old number is labelled "old number" in the Ext box ---------- */
+  const OLD_NUMBER_LABEL = 'old number';
+  const phoneDigits = v => String(v || '').replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
+  const phoneRows = () => [...document.querySelectorAll('input[type=tel]')].filter(visible).map(t => {
+    let r = t; while (r.parentElement && r.parentElement.querySelectorAll('input[type=tel]').length === 1) r = r.parentElement;
+    const lab = [...r.querySelectorAll('label')].find(l => clean(l.textContent) === 'Ext');
+    const radio = r.querySelector('input[type=radio]');
+    return { t, r, ext: lab ? lab.parentElement.querySelector('input') : null, primary: !!(radio && radio.checked), cb: r.querySelector('input[type=checkbox]') };
+  });
+  async function closeEditPanel() {
+    const c = clickText('Cancel', document, 'button,a'); if (c) { c.click(); await waitFor(() => !phoneRows().length, 8000); }
+  }
+  // Runs on the old contact's page. Only ever ADDS a number (never deletes one) and only writes "old number" into an EMPTY Ext box.
+  // opts.dry = true stops before Save and cancels the panel (used for testing). Returns a short sentence for the lead's report.
+  async function syncContactPhones(L, opts) {
+    opts = opts || {};
+    const want = [L.phone, L.phone2, L.phone3].map(phoneDigits).filter(x => x.length === 10);
+    if (!want.length) return '';
+    const edit = await waitFor(() => [...document.querySelectorAll('a,button,span')].find(e => visible(e) && clean(e.textContent) === 'Edit'), 20000);
+    if (!edit) throw new Error('the Edit link was not found on the old contact');
+    edit.click();
+    if (!(await waitFor(() => phoneRows().length > 0, 15000))) throw new Error('the Edit Contact panel did not open');
+    await sleep(800);
+    let rows = phoneRows();
+    const have = rows.map(r => phoneDigits(r.t.value)).filter(Boolean);
+    const fresh = want.filter(p => !have.includes(p));
+    const fmtPh = d => '(' + d.slice(0, 3) + ') ' + d.slice(3, 6) + '-' + d.slice(6);
+    if (!fresh.length) { await closeEditPanel(); return 'the old contact already has this phone number - nothing changed'; }
+    const notes = [];
+    // 1) label the OLD number (primary one first) - only when its Ext box is empty
+    const olds = rows.filter(r => phoneDigits(r.t.value) && !want.includes(phoneDigits(r.t.value)));
+    olds.sort((a, b) => (b.primary ? 1 : 0) - (a.primary ? 1 : 0));
+    if (olds.length) {
+      const o = olds[0];
+      if (o.ext && !clean(o.ext.value)) await typeInto(o.ext, OLD_NUMBER_LABEL);
+      else notes.push('the old number ' + fmtPh(phoneDigits(o.t.value)) + ' already has something in its Ext box - label it "' + OLD_NUMBER_LABEL + '" by hand');
+      if (olds.length > 1) notes.push('the old contact has ' + olds.length + ' older numbers - only the main one was labelled');
+    }
+    // 2) add the NEW number(s): an empty first row is filled, otherwise "Add Another"
+    for (const num of fresh) {
+      rows = phoneRows();
+      let row = rows.find(r => !clean(r.t.value));
+      if (!row) {
+        const last = rows[rows.length - 1].r;
+        const add = [...document.querySelectorAll('button')].find(b => visible(b) && clean(b.textContent) === 'Add Another' && (last.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING));
+        if (!add) throw new Error('no "Add Another" button for a new phone number');
+        const n = rows.length; add.click();
+        if (!(await waitFor(() => phoneRows().length > n, 6000, 250))) throw new Error('the new phone box did not open');
+        row = phoneRows()[n];
+      }
+      await typeInto(row.t, num);
+      row.t.dispatchEvent(new Event('blur', { bubbles: true })); row.t.blur();
+      await sleep(1000);
+      // tick "Opt in Texting/SMS" like a new lead does; AccuLynx may already have ticked it
+      const idx = phoneRows().findIndex(r => phoneDigits(r.t.value) === num);
+      const box = () => { const r = phoneRows()[idx]; return r && r.cb && visible(r.cb.closest('.ax-checkbox') || r.cb) ? r.cb : null; };
+      await waitFor(() => { const b = box(); return b && !b.disabled; }, 5000, 300);
+      let b = box();
+      if (b && !b.disabled && !b.checked) { const lab = document.querySelector('label[for="' + b.id + '"]'); (lab || b).click(); await sleep(800); b = box(); }
+      if (!(b && b.checked)) { L.noOptInPhones = (L.noOptInPhones || []).concat(fmtPh(num)); L.noOptIn = true; }
+    }
+    if (opts.dry) { const st = phoneRows().map(r => phoneDigits(r.t.value) + '/' + (r.ext ? r.ext.value : '') + '/' + (r.cb && r.cb.checked ? 'optin' : 'no-optin')); await closeEditPanel(); return 'DRY RUN ' + st.join(' ; ') + (notes.length ? ' ; ' + notes.join(' ; ') : ''); }
+    // 3) Save, and check that AccuLynx really took it
+    const saves = [...document.querySelectorAll('button')].filter(b => visible(b) && clean(b.textContent) === 'Save');
+    const save = saves[saves.length - 1];
+    if (!save || save.disabled) throw new Error('the Save button on Edit Contact is not available');
+    save.click();
+    if (!(await waitFor(() => !phoneRows().length, 20000, 400))) {
+      const err = [...document.querySelectorAll('.error,.field-validation-error,.form-v3-error,[class*=error]')].filter(visible).map(e => clean(e.textContent)).filter(Boolean).slice(0, 3).join(' / ');
+      await closeEditPanel();
+      throw new Error('AccuLynx did not accept the phone change' + (err ? ' (' + err + ')' : ''));
+    }
+    await sleep(2500);
+    const page = bodyText().replace(/\D/g, '');
+    const missing = fresh.filter(p => !page.includes(p));
+    if (missing.length) notes.push('could not confirm on the contact page that ' + missing.map(fmtPh).join(', ') + ' was saved - check it');
+    if (olds.length && !new RegExp(OLD_NUMBER_LABEL, 'i').test(bodyText()) && !notes.some(x => /Ext box/.test(x))) notes.push('could not confirm the "' + OLD_NUMBER_LABEL + '" label - check it');
+    notes.forEach(n => problem(L, 'Phone: ' + n));
+    return 'added ' + fresh.map(fmtPh).join(', ') + (olds.length ? ' and labelled the old number "' + OLD_NUMBER_LABEL + '"' : '') + ' on the old contact';
+  }
+
   async function setInitialAppt(L) {
     const ready = await waitFor(() => [...document.querySelectorAll('dt')].find(e => e.textContent.trim() === 'Initial Appt:') && /Milestones/.test(bodyText()), 25000);
     if (!ready) throw new Error('Overview did not load');
@@ -2094,6 +2176,26 @@
         progress(L, 'lead created - adding pictures…');
         return go(L, 'photos', '/jobphotos');
       }
+      if (L.step === 'phone') {
+        // 1.10.17: new phone number -> old contact (the old number is labelled "old number" in Ext). Any problem is only a note: the lead carries on.
+        const onContact = /^\/contacts\/[0-9a-f-]{36}/i.test(location.pathname);
+        if (!onContact) {
+          if (!onJob()) return;
+          if (!overview()) return go(L, 'phone', '');
+          await sleep(2500);
+          const nameDt = [...document.querySelectorAll('dt')].find(e => e.textContent.trim() === 'Name:');
+          const link = nameDt && nameDt.nextElementSibling && nameDt.nextElementSibling.querySelector('a[href*="/contacts/"]');
+          L.phoneTries = (L.phoneTries || 0) + 1; saveL(L);
+          if (!link || L.phoneTries > 2) { problem(L, 'Phone: could not open the old contact - add the new number ' + [L.phone, L.phone2, L.phone3].filter(Boolean).join(', ') + ' and label the old one "old number" (Ext) by hand'); return go(L, 'rep', ''); }
+          progress(L, 'checking the old contact\'s phone numbers…');
+          link.click();
+          return;
+        }
+        progress(L, 'updating the old contact\'s phone numbers…');
+        try { const msg = await syncContactPhones(L); if (msg) { L.phoneNote = msg; saveL(L); } }
+        catch (e) { problem(L, 'Phone: ' + e.message + ' - add the new number ' + [L.phone, L.phone2, L.phone3].filter(Boolean).join(', ') + ' and label the old one "old number" (Ext) by hand'); try { await closeEditPanel(); } catch (e2) { /* ignore */ } }
+        return go(L, 'rep', '');
+      }
       if (!onJob()) return;
 
       if (L.step === 'photos') {
@@ -2142,10 +2244,11 @@
           if (L.deadTries > 4) throw new Error('the old job still shows dead after Re-Open');
           await sleep(8000); location.reload(); return;
         }
-        if (L.plan.keepAppt) { progress(L, 'keeping the existing appointment…'); return go(L, 'rep', ''); }
+        const afterAppt = () => { if (L.plan.kind === 'revive' && !L.phoneDone && [L.phone, L.phone2, L.phone3].some(Boolean)) { L.phoneDone = true; saveL(L); return 'phone'; } return 'rep'; };
+        if (L.plan.keepAppt) { progress(L, 'keeping the existing appointment…'); return go(L, afterAppt(), ''); }
         progress(L, 'setting the new initial appointment…');
         await setInitialAppt(L);
-        return go(L, 'rep', '');
+        return go(L, afterAppt(), '');
       }
       if (L.step === 'rep') {
         if (!overview()) return go(L, 'rep', '');
@@ -2237,7 +2340,7 @@
         if (L.noOptIn) problem(L, 'Phone ' + ((L.noOptInPhones || []).join(', ') || '') + ' would not Opt In to texts (note posted in the comments)');
         const probs = L.problems || [];
         const what = L.plan.kind === 'revive' ? 'existing job updated' : 'entered';
-        progress(L, `${what}. ${L.sheetNote || ''}${probs.length ? ' | TO DO: ' + probs.join(' · ') : ''}`, { done: !probs.length, bad: probs.length > 0, jobId: L.jobId, fin: true });
+        progress(L, `${what}. ${L.phoneNote ? L.phoneNote + '. ' : ''}${L.sheetNote || ''}${probs.length ? ' | TO DO: ' + probs.join(' · ') : ''}`, { done: !probs.length, bad: probs.length > 0, jobId: L.jobId, fin: true });
         const q = GM_getValue('mlf_queue', {}); delete q[L.id]; GM_setValue('mlf_queue', q);
         GM_deleteValue('mlf_active');
         showNote(`${L.first} ${L.last} ${what}.` + (probs.length ? ' TO DO: ' + probs.join(' · ') : ' You can close this tab.'), probs.length > 0);
