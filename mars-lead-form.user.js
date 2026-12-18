@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mars Lead Form (GroupMe → AccuLynx + Lead Table)
 // @namespace    amos-exteriors
-// @version      1.10.14
+// @version      1.10.15
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @downloadURL  https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/mars-lead-form.user.js
 // @description  In-house lead form for the Mars team. A green "+ LEAD" button sits next to CONF in GroupMe and right of "for Amos Exteriors" in the title of AccuLynx's Create New Lead page. Check for Duplicate searches AccuLynx, opens Street View and the Predictive Sales AI storm map, and checks the Amos Service Area. Complete enters the lead in AccuLynx (or revives the old lead) and puts it in the Lead Table's Lead Pool.
@@ -294,6 +294,8 @@
     const searches = [
       ['name', `${f.first} ${f.last}`.trim()],
       ['phone', f.phone],
+      ['phone', f.phone2],
+      ['phone', f.phone3],
       ['address', num && word ? `${num} ${word}` : ''],
       ['email', f.email && f.email.toLowerCase() !== CONFIG.DEFAULT_EMAIL ? f.email : ''],
     ].filter(s => s[1]);
@@ -306,7 +308,7 @@
           const blob = JSON.stringify(x).toLowerCase();
           let ok = false;
           if (kind === 'name') ok = !!f.last && blob.includes(f.last.toLowerCase()) && (!f.first || blob.includes(f.first.toLowerCase()));
-          if (kind === 'phone') ok = blob.replace(/\D/g, '').includes(f.phone);
+          if (kind === 'phone') ok = blob.replace(/\D/g, '').includes(q);
           if (kind === 'address') ok = !!streetRe && streetRe.test(x.FullAddress || '');
           if (kind === 'email') ok = blob.includes(f.email.toLowerCase());
           if (!ok) continue;
@@ -809,7 +811,8 @@
     };
 
     twoCols(() => text('first', 'First Name', ''), () => text('last', 'Last Name', ''));
-    twoCols(() => text('phone', 'Phone Number', '317-555-1234', 'tel'), () => text('email', 'Email', 'blank = ' + CONFIG.DEFAULT_EMAIL, 'email'));
+    twoCols(() => text('phone', 'Phone Number (need at least 1)', '317-555-1234', 'tel'), () => text('email', 'Email', 'blank = ' + CONFIG.DEFAULT_EMAIL, 'email'));
+    twoCols(() => text('phone2', 'Phone 2 (optional)', '317-555-9876', 'tel'), () => text('phone3', 'Phone 3 (optional)', '317-555-4567', 'tel'));
     text('address', 'Address', '123 Main St, Carmel, IN 46032');
 
     const checkBtn = el('button', `width:100%;margin:4px 0 8px;padding:12px;border:0;border-radius:8px;background:${NAVY};color:#fff;font:700 15px Arial,sans-serif;letter-spacing:.04em;cursor:pointer`, 'CHECK FOR DUPLICATE');
@@ -939,7 +942,9 @@
     function readForm() {
       const v = k => clean(F[k].value);
       return {
-        first: titleCase(v('first')), last: titleCase(v('last')), phone: v('phone').replace(/\D/g, '').replace(/^1(?=\d{10}$)/, ''),
+        first: titleCase(v('first')), last: titleCase(v('last')),
+        // 1.10.15: up to 3 phone numbers, only 1 required - blank boxes are skipped and the rest move up (phone = first one, phone2 / phone3 = the extras)
+        ...(() => { const dg = k => v(k).replace(/\D/g, '').replace(/^1(?=\d{10}$)/, ''); const all = [dg('phone'), dg('phone2'), dg('phone3')].filter(Boolean); return { phone: all[0] || '', phone2: all[1] || '', phone3: all[2] || '' }; })(),
         email: v('email'), address: v('address'),
         leadSourceValue: F.leadSource.value, leadSource: F.leadSource.value ? clean(F.leadSource.selectedOptions[0].textContent) : '',
         products: F.products.filter(c => c.checked).map(c => c.value), productOther: v('productOther'),
@@ -948,7 +953,7 @@
         apptDate: F.apptDate.value, apptMin: F.apptTime.value === '' ? null : +F.apptTime.value, cts: F.cts.checked, assign: F.assign.value,
       };
     }
-    const checkKey = f => [f.first, f.last, f.phone, f.email, f.address].join('|').toLowerCase();
+    const checkKey = f => [f.first, f.last, f.phone, f.phone2, f.phone3, f.email, f.address].join('|').toLowerCase();
 
     /* ---------- CHECK FOR DUPLICATE ---------- */
     let lastCheck = null;
@@ -1063,7 +1068,8 @@
       let f = readForm();
       const miss = [];
       if (!f.first) miss.push('First Name'); if (!f.last) miss.push('Last Name');
-      if (f.phone.length !== 10) miss.push('Phone (10 digits)');
+      if (f.phone.length !== 10) miss.push('Phone (10 digits - at least one number)');
+      if ((f.phone2 && f.phone2.length !== 10) || (f.phone3 && f.phone3.length !== 10)) miss.push('Phone 2 / Phone 3 (10 digits each, or leave blank)');
       if (!f.address) miss.push('Address'); if (!f.leadSourceValue) miss.push('Lead Source');
       if (!f.products.length && !f.productOther) miss.push('Product Interest');
       if (!f.cts && (!f.apptDate || f.apptMin === null)) miss.push('Appointment date and time (or CTS)');
@@ -1110,7 +1116,7 @@
       const q = GM_getValue('mlf_queue', {}); q[L.id] = L; GM_setValue('mlf_queue', q);
       setRecent(L.id, { name: `${L.first} ${L.last}`, msg: 'waiting for AccuLynx…', t: Date.now() });
       // clear the form for the next lead
-      ['first', 'last', 'phone', 'email', 'address', 'productOther', 'material', 'concerns', 'age', 'built', 'purchased', 'style', 'mrs', 'mr'].forEach(k => { F[k].value = ''; });
+      ['first', 'last', 'phone', 'phone2', 'phone3', 'email', 'address', 'productOther', 'material', 'concerns', 'age', 'built', 'purchased', 'style', 'mrs', 'mr'].forEach(k => { F[k].value = ''; });
       F.notes.value = ''; F.leadSource.value = ''; F.workType.value = 'Retail'; F.apptDate.value = ''; F.apptTime.value = ''; F.assign.value = '';
       F.cts.checked = false; F.cts.onchange(); F.products.forEach(c => { c.checked = false; }); photoBoxes.ov.set(''); photoBoxes.ls.set('');
       checkOut.textContent = ''; lastCheck = null;
@@ -1189,7 +1195,7 @@
     }
     function setForm(v) {
       const set = (k, x) => { F[k].value = x == null ? '' : x; };
-      ['first', 'last', 'phone', 'email', 'address', 'productOther', 'material', 'concerns', 'age', 'built', 'purchased', 'style', 'mrs', 'mr'].forEach(k => set(k, v[k]));
+      ['first', 'last', 'phone', 'phone2', 'phone3', 'email', 'address', 'productOther', 'material', 'concerns', 'age', 'built', 'purchased', 'style', 'mrs', 'mr'].forEach(k => set(k, v[k]));
       F.notes.value = v.notes || ''; F.workType.value = v.workType || 'Retail'; F.assign.value = v.assign || '';
       F.products.forEach(c => { c.checked = (v.products || []).includes(c.value); });
       F.cts.checked = !!v.cts; F.cts.onchange(); photoBoxes.ov.set(''); photoBoxes.ls.set('');
@@ -1606,18 +1612,34 @@
     if (!(await waitFor(() => f('First Name'), 30000))) throw new Error('Create Lead page did not load');
     await typeInto(f('First Name'), L.first);
     await typeInto(f('Last Name'), L.last);
-    await typeInto(f('Phone'), L.phone);
-    await typeInto(f('Email'), L.email || CONFIG.DEFAULT_EMAIL);
-    // 1.10.14: every lead must have "Opt in Texting/SMS" ticked on the phone. AccuLynx ticks it by itself for a good mobile number; some numbers
-    // (landlines, bad numbers) never get it. Make sure it is ticked; if it will not tick, remember it so a note goes in the comments.
-    {
-      const optBox = () => { const b = document.querySelector('.phone-form-block__phone input[type=checkbox]'); return b && visible(b.closest('.ax-checkbox') || b) ? b : null; };
-      await waitFor(() => { const b = optBox(); return b && !b.disabled; }, 5000, 300);
-      let b = optBox();
-      if (b && !b.disabled && !b.checked) { const lab = document.querySelector('label[for="' + b.id + '"]'); (lab || b).click(); await sleep(800); b = optBox(); }
-      L.noOptIn = !(b && b.checked);
-      saveL(L);
+    // 1.10.15: up to 3 phone numbers go in (AccuLynx's "+ Add Another" under Phone), and EVERY one gets "Opt in Texting/SMS" ticked.
+    // AccuLynx ticks it by itself for a good mobile number; a number that never gets ticked is remembered so a note goes in the comments.
+    const phones = [L.phone, L.phone2, L.phone3].filter(Boolean);
+    const phoneInputs = () => [...document.querySelectorAll('.phone-form-block__phone input[type=tel]')].filter(visible);
+    const fmtPh = d => d.length === 10 ? '(' + d.slice(0, 3) + ') ' + d.slice(3, 6) + '-' + d.slice(6) : d;
+    L.noOptInPhones = [];
+    await typeInto(f('Phone'), phones[0]);
+    { const p1 = phoneInputs()[0]; if (p1) { p1.dispatchEvent(new Event('blur', { bubbles: true })); p1.blur(); } await sleep(500); }
+    for (let i = 1; i < phones.length; i++) {
+      const addBtn = document.querySelector('.phone-form-block__add-phone');
+      if (!addBtn || !visible(addBtn)) { problem(L, 'AccuLynx would not add another phone box - add ' + fmtPh(phones[i]) + ' by hand'); continue; }
+      addBtn.click();
+      await waitFor(() => phoneInputs().length > i, 5000, 250);
+      const box = phoneInputs()[i];
+      if (!box) { problem(L, 'The extra phone box did not open - add ' + fmtPh(phones[i]) + ' by hand'); continue; }
+      await typeInto(box, phones[i]);
+      box.dispatchEvent(new Event('blur', { bubbles: true })); box.blur();
     }
+    for (let i = 0; i < phones.length; i++) {
+      const rowBox = () => { const inp = phoneInputs()[i]; const r = inp && inp.closest('.phone-form-block__phone'); const b = r && r.querySelector('input[type=checkbox]'); return b && visible(b.closest('.ax-checkbox') || b) ? b : null; };
+      await waitFor(() => { const b = rowBox(); return b && !b.disabled; }, 5000, 300);
+      let b = rowBox();
+      if (b && !b.disabled && !b.checked) { const lab = document.querySelector('label[for="' + b.id + '"]'); (lab || b).click(); await sleep(800); b = rowBox(); }
+      if (!(b && b.checked)) L.noOptInPhones.push(fmtPh(phones[i]));
+    }
+    L.noOptIn = L.noOptInPhones.length > 0;
+    saveL(L);
+    await typeInto(f('Email'), L.email || CONFIG.DEFAULT_EMAIL);
     const ad = splitAddress(L.address);
     setValue(f('City'), ad.city || L.city || 'Indianapolis');
     selectByText(f('State'), 'IN');
@@ -2186,7 +2208,7 @@
             if (L.rawPost) await replyInThread(L.rawPost);
             await replyInThread(L.leadSource + '\nInitial Appt: ' + L.apptText);
           }
-          if (L.noOptIn) await replyInThread('NOTE: This phone number would not "Opt In" to texting/SMS in AccuLynx.');
+          if (L.noOptIn) await replyInThread('NOTE: ' + (L.noOptInPhones && L.noOptInPhones.length ? 'Phone ' + L.noOptInPhones.join(', ') : 'This phone number') + ' would not "Opt In" to texting/SMS in AccuLynx.');
           await replyInThread(CONFIG.SIGNATURE);
         } catch (e) { problem(L, 'Comments: ' + e.message + ' - post the notes / "Claude" by hand'); }
         if (L.assign === 'Mars 2') { L.notesPosted = true; saveL(L); return go(L, 'comments', '/communications'); }
@@ -2212,7 +2234,7 @@
       if (L.step === 'done') {
         if (L.plan.kind === 'sold') problem(L, 'Previous customer ' + (L.crossRef || '') + ': add the QuickMeasure / Hover / EagleView reports to the new job by hand' + (L.plan.sellingRep ? ' (last sold by ' + L.plan.sellingRep + ', already in the notes)' : ''));
         if (L.plan.kind === 'revive' && L.plan.overYear && !/^changed/.test(L.srcNote || '')) problem(L, 'Original job is over 1 year old - change its Lead Source to "' + L.leadSource + '"');
-        if (L.noOptIn) problem(L, 'Phone would not Opt In to texts (note posted in the comments)');
+        if (L.noOptIn) problem(L, 'Phone ' + ((L.noOptInPhones || []).join(', ') || '') + ' would not Opt In to texts (note posted in the comments)');
         const probs = L.problems || [];
         const what = L.plan.kind === 'revive' ? 'existing job updated' : 'entered';
         progress(L, `${what}. ${L.sheetNote || ''}${probs.length ? ' | TO DO: ' + probs.join(' · ') : ''}`, { done: !probs.length, bad: probs.length > 0, jobId: L.jobId, fin: true });
