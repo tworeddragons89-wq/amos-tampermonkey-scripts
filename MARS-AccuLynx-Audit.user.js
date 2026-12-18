@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MARS AccuLynx Audit
 // @namespace    amos-exteriors
-// @version      0.6
+// @version      0.7
 // @description  Audit button on the AccuLynx dashboard: counts Activity Feed events for Mars 1, Mars 2, Jeffrey LeClaire, Hannah Beaver and Steve Newkirk. Read-only.
 // @match        https://my.acculynx.com/dashboard*
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/MARS-AccuLynx-Audit.user.js
@@ -298,21 +298,20 @@
     let body;
     if (err) body = '<div style="color:#b22">' + err + '</div>';
     else {
-      let tc = 0, tl = 0, to = 0;
+      let tc = 0;
       const rows = PEOPLE.map((p) => {
         const v = (r.al || {})[p.name] || { comments: 0, leads: 0, other: 0 };
-        tc += v.comments; tl += v.leads; to += v.other;
-        const m = v.comments * c.commentMin + v.leads * c.leadMin + v.other * c.otherMin;
-        return `<tr><td>${p.name}</td><td align=right>${v.comments}</td><td align=right>${v.leads}</td><td align=right>${v.other}</td><td align=right>${fmt(m)}</td></tr>`;
+        const n = (v.comments || 0) + (v.leads || 0) + (v.other || 0); // every interaction counts as a comment
+        tc += n;
+        return `<tr><td>${p.name}</td><td align=right>${n}</td><td align=right>${fmt(n * c.commentMin)}</td></tr>`;
       }).join('');
-      const tm = tc * c.commentMin + tl * c.leadMin + to * c.otherMin;
-      body = '<table style="width:100%;margin-top:8px;font-size:12px"><tr style="border-bottom:1px solid #999"><th align=left></th><th>Comments</th><th>New leads</th><th>Other</th><th>Est. time</th></tr>' + rows +
-        `<tr style="border-top:1px solid #999"><td><b>Team</b></td><td align=right><b>${tc}</b></td><td align=right><b>${tl}</b></td><td align=right><b>${to}</b></td><td align=right><b>${fmt(tm)}</b></td></tr><tr><td colspan=5 style="padding-top:4px">All new leads, whole company: <b>${((r.al || {})['All leads'] || {}).leads || 0}</b> <span style="color:#666">(the feed does not say who entered a lead)</span></td></tr></table>`;
+      body = '<table style="width:100%;margin-top:8px;font-size:12px"><tr style="border-bottom:1px solid #999"><th align=left></th><th>Comments</th><th>Est. time</th></tr>' + rows +
+        `<tr style="border-top:1px solid #999"><td><b>Team</b></td><td align=right><b>${tc}</b></td><td align=right><b>${fmt(tc * c.commentMin)}</b></td></tr></table>`;
     }
     box.innerHTML = '<div style="font-weight:bold;margin-bottom:6px">MARS AccuLynx Audit (shared, whole team)</div>' +
       ['hour', 'today', 'week', 'month'].map((k) => `<button data-k="${k}" style="margin-right:4px;${k === range ? 'font-weight:bold' : ''}">${k === 'hour' ? 'last hour' : k}</button>`).join('') + '<button id="mars-refresh" style="margin-left:6px">Refresh now</button>' + body +
       (syncMsg ? `<div style="color:#b22;font-size:11px">${syncMsg}</div>` : '') +
-      `<div style="margin-top:6px;color:#666;font-size:11px">Estimates: ${c.commentMin} min/comment, ${c.leadMin} min/new lead, ${c.otherMin} min/other. New leads count under whoever the lead is assigned to (Mars 1 / Mars 2 are shared logins). Counts what anyone's open Dashboard has seen.</div>` +
+      `<div style="margin-top:6px;color:#666;font-size:11px">Every interaction (comments, replies, texts, emails and other activity) counts as a comment. Estimate: ${c.commentMin} min each. Counts what anyone's open Dashboard has seen.</div>` +
       '<div style="margin-top:6px"><a href="#" id="mars-set">settings</a></div>';
     box.querySelector('#mars-refresh').onclick = () => { try { scan(); } catch (e) {} draw(); };
     box.querySelectorAll('button[data-k]').forEach((b) => b.onclick = () => { range = b.dataset.k; draw(); });
