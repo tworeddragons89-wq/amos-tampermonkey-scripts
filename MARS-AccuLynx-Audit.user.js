@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MARS AccuLynx Audit
 // @namespace    amos-exteriors
-// @version      0.7
+// @version      0.8
 // @description  Audit button on the AccuLynx dashboard: counts Activity Feed events for Mars 1, Mars 2, Jeffrey LeClaire, Hannah Beaver and Steve Newkirk. Read-only.
 // @match        https://my.acculynx.com/dashboard*
 // @updateURL    https://raw.githubusercontent.com/tworeddragons89-wq/amos-tampermonkey-scripts/main/MARS-AccuLynx-Audit.user.js
@@ -214,6 +214,68 @@
     if (clicked) await sleep(1500);
   }
 
+  // ---- Full-history reader (v0.8) ----
+  // The dashboard only shows ~18 recent items, which is why the counts were far too low. AccuLynx's own feed
+  // service lets us page backwards through the whole day/month, so we read that instead of the screen.
+  const STATE = 'api_state';
+  const utc = (d) => { if (!d) return 0; const t = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(d) ? d : d + 'Z'); return isNaN(t) ? 0 : t; };
+  let apiMsg = '';
+  async function feedPage(beforeMs) {
+    const q = beforeMs ? '?startTime=' + encodeURIComponent(new Date(beforeMs).toISOString()) : '';
+    const r = await fetch('/api/dashboard/GetActivityFeed' + q, { credentials: 'include' });
+    if (!r.ok) throw new Error('AccuLynx feed ' + r.status);
+    return (await r.json()).FeedItems || [];
+  }
+  function takeItem(store, it) {
+    let n = 0;
+    const add = (id, ts, name, job) => {
+      const p = who(name);
+      if (!p || !ts || store[id]) return;
+      store[id] = { hash: 'api', ts: ts, tol: 0, p: p, type: 'Comment', job: job || '', sent: 0 };
+      n++;
+    };
+    add('alx-' + it.Id, utc(it.Date), it.ActivityCreatorDisplayName, it.JobName);
+    const reps = (it.Value && it.Value.JobMessages1) || [];
+    reps.forEach((m) => {
+      const cu = m.CompanyUser || {};
+      add('alx-' + m.JobMessageId, utc(m.CreatedDate), cu.DisplayName || ((cu.FirstName || '') + ' ' + (cu.LastName || '')), it.JobName);
+    });
+    return n;
+  }
+  async function apiScan(store) {
+    const st = (() => { try { return JSON.parse(GM_getValue(STATE, '{}')); } catch (e) { return {}; } })();
+    const d = new Date(); const floor = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+    let added = 0;
+    if (st.floor !== floor) { st.floor = floor; st.done = false; st.bf = 0; }
+    try {
+      let cur = 0, hi = st.hi || 0, newHi = hi;
+      for (let i = 0; i < 12; i++) {
+        const items = await feedPage(cur);
+        if (!items.length) break;
+        items.forEach((it) => { added += takeItem(store, it); newHi = Math.max(newHi, utc(it.Date)); });
+        const oldest = utc(items[items.length - 1].Date);
+        if (oldest <= hi - 120e3 || oldest < floor) break;
+        cur = oldest;
+      }
+      st.hi = newHi;
+      if (!st.done) {
+        let bf = st.bf || Date.now();
+        for (let i = 0; i < 40; i++) {
+          const items = await feedPage(bf);
+          if (!items.length) { st.done = true; break; }
+          items.forEach((it) => { added += takeItem(store, it); });
+          const oldest = utc(items[items.length - 1].Date);
+          if (oldest >= bf) bf = bf - 1000; else bf = oldest;
+          if (bf < floor) { st.done = true; break; }
+        }
+        st.bf = bf;
+        apiMsg = st.done ? '' : 'Catching up on this month: back to ' + new Date(bf).toLocaleDateString() + '...';
+      } else apiMsg = '';
+    } catch (e) { apiMsg = 'Feed read problem: ' + e.message; }
+    GM_setValue(STATE, JSON.stringify(st));
+    return added;
+  }
+
   let busy = false;
   async function scan() {
     if (busy) return; busy = true;
@@ -224,8 +286,8 @@
       const store = load();
       Object.keys(known).forEach((k) => delete known[k]);
       Object.values(store).forEach((e) => { (known[e.hash] = known[e.hash] || []).push([e.ts, e.tol]); });
-      const fresh = pickNew(collect(), known);
-      let added = 0;
+      const fresh = [];
+      let added = await apiScan(store);
       fresh.forEach((e) => {
         const p = e.type === 'New Lead' ? 'All leads' : who(e.person);
         if (!p) return;
@@ -248,10 +310,11 @@
     if (false) return;
     try {
       const st = load();
-      const todo = Object.keys(st).filter((k) => !st[k].sent).slice(0, 200);
-      if (todo.length) {
+      const allTodo = Object.keys(st).filter((k) => !st[k].sent && k.indexOf('alx-') === 0);
+      for (let off = 0; off < allTodo.length && off < 1200; off += 200) {
+        const todo = allTodo.slice(off, off + 200);
         const r = await gm({ method: 'POST', url: ENDPOINT, headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          data: JSON.stringify({ token: TOKEN, events: todo.map((k) => ({ id: 'al-' + k, src: 'AL', ts: st[k].ts, person: st[k].p, type: st[k].type, where: st[k].job })) }) });
+          data: JSON.stringify({ token: TOKEN, events: todo.map((k) => ({ id: (k.indexOf('alx-') === 0 ? k : 'al-' + k), src: 'AL', ts: st[k].ts, person: st[k].p, type: st[k].type, where: st[k].job })) }) });
         if (!r.ok) throw new Error(r.error || 'rejected');
         const s2 = load(); todo.forEach((k) => { if (s2[k]) s2[k].sent = 1; }); GM_setValue(KEY, JSON.stringify(s2));
       }
@@ -311,7 +374,8 @@
     box.innerHTML = '<div style="font-weight:bold;margin-bottom:6px">MARS AccuLynx Audit (shared, whole team)</div>' +
       ['hour', 'today', 'week', 'month'].map((k) => `<button data-k="${k}" style="margin-right:4px;${k === range ? 'font-weight:bold' : ''}">${k === 'hour' ? 'last hour' : k}</button>`).join('') + '<button id="mars-refresh" style="margin-left:6px">Refresh now</button>' + body +
       (syncMsg ? `<div style="color:#b22;font-size:11px">${syncMsg}</div>` : '') +
-      `<div style="margin-top:6px;color:#666;font-size:11px">Every interaction (comments, replies, texts, emails and other activity) counts as a comment. Estimate: ${c.commentMin} min each. Counts what anyone's open Dashboard has seen.</div>` +
+      (apiMsg ? '<div style="color:#555;font-size:11px">' + apiMsg + '</div>' : '') +
+      `<div style="margin-top:6px;color:#666;font-size:11px">Every interaction (comments, replies, texts, emails and other activity) counts as a comment. Estimate: ${c.commentMin} min each. Reads AccuLynx's full activity feed for the month, so it no longer depends on what was on screen.</div>` +
       '<div style="margin-top:6px"><a href="#" id="mars-set">settings</a></div>';
     box.querySelector('#mars-refresh').onclick = () => { try { scan(); } catch (e) {} draw(); };
     box.querySelectorAll('button[data-k]').forEach((b) => b.onclick = () => { range = b.dataset.k; draw(); });
